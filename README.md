@@ -4,6 +4,10 @@ Stage 1: a live webcam pipeline that detects one hand with **MediaPipe Hand Land
 and draws its 21 landmarks, handedness and FPS in an OpenCV window. Later stages add canned
 static gestures, swipe rules with an event engine, a localhost WebSocket service and an SDK.
 
+The window is a **selfie view**: frames are mirrored horizontally before detection and display.
+MediaPipe assumes mirrored (front-camera) input for handedness, so `Left`/`Right` labels are
+correct for the user looking at the screen.
+
 ## Requirements
 
 - Python >= 3.14, [uv](https://docs.astral.sh/uv/)

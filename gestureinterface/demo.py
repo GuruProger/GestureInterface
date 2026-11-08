@@ -30,6 +30,10 @@ class FrameRate:
             if delta > 0:
                 self._intervals.append(float(delta))
         self._last_ms = now_ms
+        return self.value
+
+    @property
+    def value(self) -> float:
         if not self._intervals:
             return 0.0
         mean_interval = sum(self._intervals) / len(self._intervals)
@@ -37,7 +41,8 @@ class FrameRate:
 
 
 def process_frame(image: np.ndarray, detector: HandDetector, fps: float | None) -> np.ndarray:
-    """Detect hands in ``image`` and draw the overlay in place."""
+    """Mirror the frame for a selfie view, detect hands and draw the overlay."""
+    image = cv2.flip(image, 1)
     hands = detector.detect(image)
     return draw_overlay(image, hands, fps)
 
@@ -73,6 +78,9 @@ def run(
         detector.close()
         if display:
             cv2.destroyAllWindows()
+
+    if not display:
+        print(f"Processed {processed} frames at {frame_rate.value:.1f} FPS")
 
     return processed
 
