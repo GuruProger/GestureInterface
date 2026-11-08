@@ -1,0 +1,69 @@
+"""Hand landmark detector backed by MediaPipe Tasks."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Protocol
+
+import cv2
+import mediapipe as mp
+import numpy as np
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
+
+from gestureinterface.model_download import DEFAULT_MODEL_PATH
+from gestureinterface.types import HandResult, hands_from_mediapipe
+
+
+class HandDetector(Protocol):
+    """Detects hand landmarks in BGR frames."""
+
+    def detect(self, image: np.ndarray) -> list[HandResult]: ...
+
+    def close(self) -> None: ...
+
+
+def _next_timestamp(previous_ms: int) -> int:
+    """Return a strictly increasing timestamp in milliseconds (VIDEO mode requirement)."""
+    now_ms = int(time.perf_counter_ns() // 1_000_000)
+    return max(now_ms, previous_ms + 1)
+
+
+class MPPipelineDetector:
+    """MediaPipe Hand Landmarker wrapper running in VIDEO mode."""
+
+    def __init__(
+        self,
+        model_path: Path = DEFAULT_MODEL_PATH,
+        num_hands: int = 1,
+        min_detection_confidence: float = 0.5,
+        min_tracking_confidence: float = 0.5,
+    ) -> None:
+        if not model_path.exists():
+            raise RuntimeError(
+                f"Model file not found: {model_path}. Download it with "
+                "`uv run python -m gestureinterface.model_download`."
+            )
+
+        options = vision.HandLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=num_hands,
+            min_hand_detection_confidence=min_detection_confidence,
+            min_hand_presence_confidence=min_detection_confidence,
+            min_tracking_confidence=min_tracking_confidence,
+        )
+        self._landmarker = vision.HandLandmarker.create_from_options(options)
+        self._last_timestamp_ms = -1
+
+    def detect(self, image: np.ndarray) -> list[HandResult]:
+        timestamp_ms = _next_timestamp(self._last_timestamp_ms)
+        self._last_timestamp_ms = timestamp_ms
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
+        return hands_from_mediapipe(result, timestamp_ms)
+
+    def close(self) -> None:
+        self._landmarker.close()
