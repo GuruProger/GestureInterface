@@ -12,7 +12,7 @@ import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
-from gestureinterface.model_download import DEFAULT_MODEL_PATH
+from gestureinterface.model_download import DEFAULT_MODEL_PATH, MIN_MODEL_SIZE_BYTES
 from gestureinterface.types import HandResult, hands_from_mediapipe
 
 
@@ -40,9 +40,9 @@ class MPPipelineDetector:
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
     ) -> None:
-        if not model_path.exists():
+        if not model_path.is_file() or model_path.stat().st_size < MIN_MODEL_SIZE_BYTES:
             raise RuntimeError(
-                f"Model file not found: {model_path}. Download it with "
+                f"Model file missing or incomplete: {model_path}. Download it with "
                 "`uv run python -m gestureinterface.model_download`."
             )
 
