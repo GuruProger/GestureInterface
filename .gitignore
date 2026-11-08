@@ -1,0 +1,20 @@
+# Environments
+.venv/
+
+# IDE
+.idea/
+
+# Python artifacts
+__pycache__/
+*.pyc
+
+# Test/lint caches
+.pytest_cache/
+.ruff_cache/
+
+# Agent/session tooling
+.opencode/
+.superpowers/
+
+# Downloaded model assets
+models/
