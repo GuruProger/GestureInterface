@@ -40,8 +40,10 @@ def draw_overlay(
     image: np.ndarray,
     hands: list[HandResult],
     fps: float | None = None,
+    gesture: str | None = None,
+    last_event: str | None = None,
 ) -> np.ndarray:
-    """Draw hand skeletons, keypoints, handedness and FPS directly on ``image``."""
+    """Draw hand skeletons, gesture labels, events and FPS directly on ``image``."""
     height, width = image.shape[:2]
 
     for hand in hands:
@@ -52,9 +54,10 @@ def draw_overlay(
         for point in points:
             cv2.circle(image, point, 3, _POINT_COLOR, -1)
         if points:
+            hand_label = f"{hand.handedness}: {hand.gesture} ({hand.gesture_score:.2f})"
             cv2.putText(
                 image,
-                hand.handedness,
+                hand_label,
                 (points[0][0] + 8, points[0][1] - 8),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.6,
@@ -62,6 +65,30 @@ def draw_overlay(
                 1,
                 cv2.LINE_AA,
             )
+
+    if gesture is not None:
+        cv2.putText(
+            image,
+            f"Gesture: {gesture}",
+            (10, 60),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            _TEXT_COLOR,
+            2,
+            cv2.LINE_AA,
+        )
+
+    if last_event is not None:
+        cv2.putText(
+            image,
+            f"Event: {last_event}",
+            (10, 90),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            _TEXT_COLOR,
+            2,
+            cv2.LINE_AA,
+        )
 
     if fps is not None:
         cv2.putText(

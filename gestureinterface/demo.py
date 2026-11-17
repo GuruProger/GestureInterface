@@ -1,4 +1,4 @@
-"""Live demo: camera frames → hand landmarks → annotated window."""
+"""Live demo: camera frames → gesture events → annotated window."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gestureinterface.detector import HandDetector, MPPipelineDetector
+from gestureinterface.detector import HandDetector, MPGestureDetector
 from gestureinterface.frame_source import CameraSource, FrameSource
-from gestureinterface.model_download import DEFAULT_MODEL_PATH
-from gestureinterface.overlay import draw_overlay
+from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH
+from gestureinterface.pipeline import GesturePipeline
 
 
 class FrameRate:
@@ -41,10 +41,10 @@ class FrameRate:
 
 
 def process_frame(image: np.ndarray, detector: HandDetector, fps: float | None) -> np.ndarray:
-    """Mirror the frame for a selfie view, detect hands and draw the overlay."""
-    image = cv2.flip(image, 1)
-    hands = detector.detect(image)
-    return draw_overlay(image, hands, fps)
+    """Convenience wrapper that classifies a single frame through a fresh pipeline."""
+    pipeline = GesturePipeline(detector)
+    annotated, _ = pipeline.process(image, timestamp_ms=0, fps=fps)
+    return annotated
 
 
 def run(
@@ -57,6 +57,7 @@ def run(
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     frame_rate = FrameRate()
     processed = 0
+    pipeline = GesturePipeline(detector)
 
     try:
         while max_frames is None or processed < max_frames:
@@ -67,7 +68,11 @@ def run(
             processed += 1
             now_ms = int(time.perf_counter_ns() // 1_000_000)
             fps = frame_rate.update(now_ms)
-            annotated = process_frame(frame, detector, fps)
+            annotated, events = pipeline.process(frame, now_ms, fps)
+
+            if not display:
+                for event in events:
+                    print(f"event: {event.label} ({event.phase}, {event.confidence:.2f})")
 
             if display:
                 cv2.imshow(window_name, annotated)
@@ -91,8 +96,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--model",
         type=Path,
-        default=DEFAULT_MODEL_PATH,
-        help="Path to the hand_landmarker.task model",
+        default=DEFAULT_GESTURE_MODEL_PATH,
+        help="Path to the gesture_recognizer.task model",
     )
     parser.add_argument(
         "--max-frames",
@@ -109,7 +114,7 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         source = CameraSource(camera_index=args.camera_index)
-        detector = MPPipelineDetector(model_path=args.model)
+        detector = MPGestureDetector(model_path=args.model)
     except RuntimeError as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(1) from error
