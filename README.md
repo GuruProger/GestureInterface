@@ -36,15 +36,32 @@ from the palm trajectory (landmark 9) with these defaults:
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `min_distance` | `0.18` | normalized displacement from the buffer start |
+| `min_distance` | `0.12` | normalized net displacement from the buffer start |
 | `max_window_ms` | `400` | samples older than this are dropped |
 | `min_span_ms` | `80` | minimum time between first and last sample |
-| `min_samples` | `3` | minimum buffered samples before a swipe can fire |
+| `min_samples` | `4` | minimum buffered samples before a swipe can fire |
 | `cooldown_ms` | `600` | suppression window after a fired swipe |
+| `min_straightness` | `0.85` | net distance / path length; rejects arcs and returns |
+| `max_jump` | `0.12` | absolute single-step discontinuity tolerated |
+| `max_jump_speed` | `4.0` | extra discontinuity tolerance per elapsed second |
+| `warmup_samples` | `4` | updates ignored at the start of a hand track |
+| `settle_frames` | `2` | nearly still updates required before a trajectory starts |
+| `settle_epsilon` | `0.015` | movement below this counts as still |
 
-A swipe fires once when the dominant axis is at least 1.5x the other axis; its confidence is
-`min(1.0, distance / (2 * min_distance))`. Losing the hand or a timestamp regression clears
-the trajectory buffer.
+A swipe fires once when the net displacement exceeds `min_distance`, the path is at least
+`min_straightness` straight and the dominant axis is at least 1.5x the other axis; confidence
+is `min(1.0, distance / (2 * min_distance))`. Three guards keep the detector from inventing
+swipes out of ordinary behaviour:
+
+- **Settled start** — a trajectory only begins after `settle_frames` nearly still updates, so
+  a hand rising into the frame is not read as a long, straight, fast swipe.
+- **Continuity** — a step larger than `max_jump + max_jump_speed * elapsed_seconds` is a
+  detection discontinuity, not motion; it restarts the track. Tolerance grows with elapsed
+  time so a genuinely fast swipe is never capped by the frame rate.
+- **Pose gate** — a change of recognized static gesture (e.g. palm to `iloveyou`) moves the
+  wrist; that clears the trajectory. Flicker to `unknown` does not.
+
+Losing the hand, a timestamp regression or a fired swipe's cooldown also clears the buffer.
 
 ## Events
 
@@ -78,8 +95,33 @@ uv run python -m gestureinterface --no-display --max-frames 120
 ```
 
 The CLI is unchanged from Stage 1: `--camera-index`, `--model`, `--max-frames` and
-`--no-display`. In headless mode each event is printed as
-`event: <label> (<phase>, <confidence>)` followed by the frame/FPS summary.
+`--no-display`, plus the swipe tuning flags `--swipe-min-distance` and `--swipe-debug`.
+In headless mode each event is printed as `event: <label> (<phase>, <confidence>)` followed
+by the frame/FPS summary. With `--swipe-debug` every processed frame also prints the current
+swipe window: net distance, path length, straightness, span, sample count and the reason the
+window was rejected (`samples`, `span`, `distance`, `straightness`, `axis`, or `fired`).
+
+## Camera
+
+`CameraSource` opens the device through the V4L2 backend, forces MJPG, sets the requested
+resolution/FPS and shrinks the driver buffer to one frame; that combination keeps `read()`
+around one frame interval instead of queueing stale frames. At startup the demo prints what
+the driver actually granted:
+
+```
+camera: index=0 backend=V4L2 640x480@30
+```
+
+If OpenCV could not open the V4L2 device it falls back to the default backend and prints a
+warning, because the FFMPEG fallback buffers frames and makes the stream feel 0.5-1 s behind.
+
+Use `--camera-index 0`. On a laptop with a single webcam the extra `/dev/videoN` nodes belong
+to the same physical sensor (metadata/IR/second node); opening them usually succeeds through
+FFMPEG and yields the delayed, buffered picture described in the warning.
+
+An idle webcam dropping to ~16 FPS while motion or a hand in view restores ~30 FPS is
+auto-exposure, not the pipeline: a dark empty scene lengthens the exposure and halves the
+frame rate. More light or a fixed manual exposure keeps the rate steady.
 
 ## Evaluation
 
