@@ -59,6 +59,12 @@ def _hand(gesture: str = "unknown", score: float = 0.0) -> HandResult:
     )
 
 
+def _hand_at(x: float, y: float = 0.5, gesture: str = "unknown", score: float = 0.0) -> HandResult:
+    landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
+    landmarks[9] = Landmark(x, y, 0.0)
+    return HandResult(landmarks, "Right", 0, gesture, score)
+
+
 def test_frame_rate_from_constant_intervals():
     rate = FrameRate()
     rate.update(0)
@@ -135,20 +141,34 @@ def test_pipeline_surfaces_engine_start_event():
 
 
 def test_pipeline_surfaces_swipe_from_landmark_9():
-    hands = []
-    for x in (0.2, 0.3, 0.4, 0.5, 0.6):
-        landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
-        landmarks[9] = Landmark(x, 0.5, 0.0)
-        hands.append(HandResult(landmarks, "Right", 0))
+    # A deliberate swipe starts from a settled palm; without the still prefix the
+    # settled-start gate correctly treats the motion as a hand entering the frame.
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7]
+    hands = [_hand_at(x) for x in positions]
     pipeline = GesturePipeline(_SequenceDetector(hands), swipes=SwipeDetector())
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
 
     events = []
-    for index in range(5):
+    for index in range(len(hands)):
         _, frame_events = pipeline.process(frame, timestamp_ms=index * 20)
         events.extend(frame_events)
 
     assert [event.label for event in events] == ["swipe_right"]
+
+
+def test_pipeline_pose_change_suppresses_swipe():
+    positions = [0.2, 0.2, 0.2, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+    gestures = ["palm", "palm", "palm", "palm", "palm", "palm", "palm", "iloveyou", "iloveyou"]
+    hands = [_hand_at(x, gesture=gesture) for x, gesture in zip(positions, gestures, strict=True)]
+    pipeline = GesturePipeline(_SequenceDetector(hands), swipes=SwipeDetector())
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    events = []
+    for index in range(len(hands)):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 20)
+        events.extend(frame_events)
+
+    assert [event.label for event in events if event.label.startswith("swipe_")] == []
 
 
 def test_run_exits_on_exhausted_source_and_closes_everything():
@@ -190,3 +210,81 @@ def test_run_headless_prints_events(capsys):
 
     output = capsys.readouterr().out
     assert "event: fist (start, 0.90)" in output
+
+
+def test_run_swipe_debug_prints_diagnostics_headless(capsys):
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 6
+    detector = _DummyDetector([_hand()])
+
+    run(StaticImageSource(frames), detector, display=False, swipe_debug=True)
+
+    output = capsys.readouterr().out
+    assert "swipe-debug:" in output
+    assert "rejected=samples" in output
+
+
+class _FakeCameraSource:
+    usage: list[dict[str, object]] = []
+
+    backend_name = "V4L2"
+    width = 640
+    height = 480
+    fps = 30
+
+    def __init__(self, **kwargs: object) -> None:
+        self.__class__.usage.append(kwargs)
+        self.closed = False
+
+    def read(self) -> np.ndarray | None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FfmpegCameraSource(_FakeCameraSource):
+    backend_name = "FFMPEG"
+
+
+def test_main_reports_camera_backend_and_negotiated_format(monkeypatch, capsys):
+    import gestureinterface.demo as demo_module
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+
+    demo_module.main(["--no-display"])
+
+    output = capsys.readouterr().out
+    assert "camera: index=0 backend=V4L2 640x480@30" in output
+
+
+def test_main_warns_when_camera_uses_ffmpeg_backend(monkeypatch, capsys):
+    import gestureinterface.demo as demo_module
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FfmpegCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+
+    demo_module.main(["--no-display"])
+
+    error = capsys.readouterr().err
+    assert "FFMPEG" in error
+    assert "latency" in error
+
+
+def test_main_closes_detector_when_camera_fails_to_open(monkeypatch, capsys):
+    import gestureinterface.demo as demo_module
+
+    detector = _DummyDetector()
+
+    def failing_camera(**_kwargs: object) -> _FakeCameraSource:
+        raise RuntimeError("Failed to open camera 1 (is it connected?)")
+
+    monkeypatch.setattr(demo_module, "CameraSource", failing_camera)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: detector)
+
+    with pytest.raises(SystemExit) as exit_info:
+        demo_module.main(["--camera-index", "1"])
+
+    assert exit_info.value.code == 1
+    assert detector.closed
+    assert "camera 1" in capsys.readouterr().err

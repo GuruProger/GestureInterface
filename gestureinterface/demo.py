@@ -15,6 +15,7 @@ from gestureinterface.detector import HandDetector, MPGestureDetector
 from gestureinterface.frame_source import CameraSource, FrameSource
 from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH
 from gestureinterface.pipeline import GesturePipeline
+from gestureinterface.swipe import SwipeDetector
 
 
 class FrameRate:
@@ -53,11 +54,14 @@ def run(
     display: bool = True,
     max_frames: int | None = None,
     window_name: str = "GestureInterface",
+    *,
+    swipes: SwipeDetector | None = None,
+    swipe_debug: bool = False,
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     frame_rate = FrameRate()
     processed = 0
-    pipeline = GesturePipeline(detector)
+    pipeline = GesturePipeline(detector, swipes=swipes)
 
     try:
         while max_frames is None or processed < max_frames:
@@ -73,6 +77,17 @@ def run(
             if not display:
                 for event in events:
                     print(f"event: {event.label} ({event.phase}, {event.confidence:.2f})")
+
+            if swipe_debug and pipeline.swipes.last_diagnostics is not None:
+                diagnostics = pipeline.swipes.last_diagnostics
+                reason = "fired" if diagnostics.rejected is None else diagnostics.rejected
+                print(
+                    f"swipe-debug: dist={diagnostics.distance:.3f} "
+                    f"path={diagnostics.path_length:.3f} "
+                    f"straight={diagnostics.straightness:.3f} "
+                    f"span={diagnostics.span_ms} samples={diagnostics.samples} "
+                    f"rejected={reason}"
+                )
 
             if display:
                 cv2.imshow(window_name, annotated)
@@ -110,19 +125,55 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Run without opening a window",
     )
+    parser.add_argument(
+        "--swipe-min-distance",
+        type=float,
+        default=None,
+        help="Override the swipe detector's minimum net palm displacement",
+    )
+    parser.add_argument(
+        "--swipe-debug",
+        action="store_true",
+        help="Print per-frame swipe diagnostics",
+    )
     args = parser.parse_args(argv)
 
+    detector: MPGestureDetector | None = None
     try:
-        source = CameraSource(camera_index=args.camera_index)
+        # Open the detector first: a missing model must not leave the camera held.
         detector = MPGestureDetector(model_path=args.model)
+        source = CameraSource(camera_index=args.camera_index)
     except RuntimeError as error:
+        if detector is not None:
+            detector.close()
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(1) from error
+
+    print(
+        f"camera: index={args.camera_index} backend={source.backend_name} "
+        f"{source.width}x{source.height}@{source.fps}"
+    )
+    if "FFMPEG" in source.backend_name.upper():
+        print(
+            "warning: camera fell back to the FFMPEG backend, which buffers frames "
+            "and adds noticeable latency; the V4L2 device is probably busy or missing",
+            file=sys.stderr,
+        )
+
+    swipes = (
+        SwipeDetector(min_distance=args.swipe_min_distance)
+        if args.swipe_min_distance is not None
+        else None
+    )
+
+    assert detector is not None  # the except branch exits on failure
 
     processed = run(
         source,
         detector,
         display=not args.no_display,
         max_frames=args.max_frames,
+        swipes=swipes,
+        swipe_debug=args.swipe_debug,
     )
     print(f"Processed {processed} frames")
