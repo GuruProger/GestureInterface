@@ -1,4 +1,4 @@
-"""Hand landmark detector backed by MediaPipe Tasks."""
+"""Gesture detector backed by the MediaPipe Gesture Recognizer task."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ import mediapipe as mp
 import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
+from mediapipe.tasks.python.components.processors.classifier_options import ClassifierOptions
 
-from gestureinterface.model_download import DEFAULT_MODEL_PATH, MIN_MODEL_SIZE_BYTES
+from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH, MIN_MODEL_SIZE_BYTES
 from gestureinterface.types import HandResult, hands_from_mediapipe
 
 
@@ -30,15 +31,16 @@ def _next_timestamp(previous_ms: int) -> int:
     return max(now_ms, previous_ms + 1)
 
 
-class MPPipelineDetector:
-    """MediaPipe Hand Landmarker wrapper running in VIDEO mode."""
+class MPGestureDetector:
+    """MediaPipe Gesture Recognizer wrapper running in VIDEO mode."""
 
     def __init__(
         self,
-        model_path: Path = DEFAULT_MODEL_PATH,
+        model_path: Path = DEFAULT_GESTURE_MODEL_PATH,
         num_hands: int = 1,
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
+        score_threshold: float = 0.60,
     ) -> None:
         if not model_path.is_file() or model_path.stat().st_size < MIN_MODEL_SIZE_BYTES:
             raise RuntimeError(
@@ -46,15 +48,16 @@ class MPPipelineDetector:
                 "`uv run python -m gestureinterface.model_download`."
             )
 
-        options = vision.HandLandmarkerOptions(
+        options = vision.GestureRecognizerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=num_hands,
             min_hand_detection_confidence=min_detection_confidence,
             min_hand_presence_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
+            canned_gesture_classifier_options=ClassifierOptions(score_threshold=score_threshold),
         )
-        self._landmarker = vision.HandLandmarker.create_from_options(options)
+        self._recognizer = vision.GestureRecognizer.create_from_options(options)
         self._last_timestamp_ms = -1
 
     def detect(self, image: np.ndarray) -> list[HandResult]:
@@ -62,8 +65,12 @@ class MPPipelineDetector:
         self._last_timestamp_ms = timestamp_ms
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
+        result = self._recognizer.recognize_for_video(mp_image, timestamp_ms)
         return hands_from_mediapipe(result, timestamp_ms)
 
     def close(self) -> None:
-        self._landmarker.close()
+        self._recognizer.close()
+
+
+# Temporary compatibility alias until the demo is rewired to the recognizer.
+MPPipelineDetector = MPGestureDetector
