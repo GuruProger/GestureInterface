@@ -102,13 +102,15 @@ the window is shown; a headless run also ends with the frame/FPS summary. With
 
 ```
 swipe-debug: dir=swipe_right dx=+0.190 dy=-0.020 dist=0.190 path=0.220 straight=0.861
-  span=368 samples=12 start=(0.31,0.52) end=(0.50,0.51) rejected=fired
+  speed=0.52 tail=1.27 span=368 samples=12 start=(0.31,0.52) end=(0.50,0.51) rejected=fired
 ```
 
-`dir` is the direction that fired (`none` for a rejected window), `start`/`end` are the
-normalized window endpoints — useful for spotting hand entry/exit, which begins or ends near
-an image edge. Unchanged windows are not repeated, so one physical action produces one line
-per new frame of motion rather than a stale line every frame.
+`dir` is the direction that fired (`none` for a rejected window), `speed`/`tail` are the net
+displacement per second over the whole window and over its last three samples (a hand
+entering or leaving the frame usually has a much higher `tail` than a deliberate swipe), and
+`start`/`end` are the normalized window endpoints — entry begins and exit ends near an image
+edge. Unchanged windows are not repeated, so one physical action produces one line per new
+frame of motion rather than a stale line every frame.
 
 ## Camera
 

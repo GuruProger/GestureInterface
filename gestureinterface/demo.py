@@ -58,6 +58,7 @@ def format_swipe_diagnostics(diagnostics: SwipeDiagnostics) -> str:
         f"dist={diagnostics.distance:.3f} "
         f"path={diagnostics.path_length:.3f} "
         f"straight={diagnostics.straightness:.3f} "
+        f"speed={diagnostics.speed:.2f} tail={diagnostics.tail_speed:.2f} "
         f"span={diagnostics.span_ms} samples={diagnostics.samples} "
         f"start=({diagnostics.start[0]:.2f},{diagnostics.start[1]:.2f}) "
         f"end=({diagnostics.end[0]:.2f},{diagnostics.end[1]:.2f}) "

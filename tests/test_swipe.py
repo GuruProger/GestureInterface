@@ -271,6 +271,8 @@ def test_fired_diagnostics_reports_direction_and_endpoints():
     assert diagnostics.label == "swipe_right"
     assert diagnostics.dx == pytest.approx(0.4)
     assert diagnostics.dy == pytest.approx(0.0)
+    assert diagnostics.speed == pytest.approx(5.0)
+    assert diagnostics.tail_speed == pytest.approx(5.0)
     assert diagnostics.start == pytest.approx((0.2, 0.5))
     assert diagnostics.end == pytest.approx((0.6, 0.5))
 

@@ -24,6 +24,8 @@ class SwipeDiagnostics:
     straightness: float
     dx: float
     dy: float
+    speed: float  # net displacement per second over the whole window
+    tail_speed: float  # net displacement per second over the last three samples
     start: tuple[float, float]
     end: tuple[float, float]
     label: str | None  # emitted direction, or None when the window was rejected
@@ -186,6 +188,11 @@ class SwipeDetector:
         for previous, current in zip(self._samples, self._samples[1:], strict=False):
             path_length += math.hypot(current[1] - previous[1], current[2] - previous[2])
         straightness = distance / path_length if path_length > 0.0 else 0.0
+        speed = distance / (span_ms / 1000.0) if span_ms > 0 else 0.0
+        tail = self._samples[-3:]
+        tail_span_ms = tail[-1][0] - tail[0][0]
+        tail_distance = math.hypot(tail[-1][1] - tail[0][1], tail[-1][2] - tail[0][2])
+        tail_speed = tail_distance / (tail_span_ms / 1000.0) if tail_span_ms > 0 else 0.0
 
         label: str | None = None
         rejected: str | None = None
@@ -210,6 +217,8 @@ class SwipeDetector:
             straightness=straightness,
             dx=dx,
             dy=dy,
+            speed=speed,
+            tail_speed=tail_speed,
             start=(first_x, first_y),
             end=(palm[0], palm[1]),
             label=label,
