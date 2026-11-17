@@ -4,9 +4,12 @@ from gestureinterface.events import GestureEvent
 from gestureinterface.swipe import SwipeDetector
 
 Palm = tuple[float, float]
+PosedSample = tuple[int, Palm, str | None]
+
+_WARMUP = 4
 
 
-def _trajectory(
+def _linear(
     start: Palm, end: Palm, *, count: int = 5, t0: int = 0, step: int = 20
 ) -> list[tuple[int, Palm]]:
     return [
@@ -21,12 +24,32 @@ def _trajectory(
     ]
 
 
-def _feed(detector: SwipeDetector, samples: list[tuple[int, Palm]]) -> list[GestureEvent]:
-    return [
-        event
-        for timestamp, palm in samples
-        if (event := detector.update(palm, timestamp)) is not None
+def _trajectory(
+    start: Palm,
+    end: Palm,
+    *,
+    count: int = 5,
+    t0: int = 0,
+    step: int = 20,
+    warmup: int = _WARMUP,
+    pose: str | None = None,
+) -> list[PosedSample]:
+    """Hold the palm still for warm-up, then move linearly from ``start`` to ``end``."""
+    hold = [(t0 + index * step, start, pose) for index in range(warmup)]
+    movement = [
+        (timestamp, palm, pose)
+        for timestamp, palm in _linear(start, end, count=count, t0=t0 + warmup * step, step=step)
     ]
+    return hold + movement
+
+
+def _feed(detector: SwipeDetector, samples: list[PosedSample]) -> list[GestureEvent]:
+    events: list[GestureEvent] = []
+    for timestamp, palm, pose in samples:
+        event = detector.update(palm, timestamp, pose)
+        if event is not None:
+            events.append(event)
+    return events
 
 
 @pytest.mark.parametrize(
@@ -45,17 +68,26 @@ def test_four_directions_emit_matching_instant_event_once(start, end, label):
 
     assert len(events) == 1
     assert (events[0].label, events[0].phase) == (label, "instant")
-    assert events[0].timestamp_ms == 80
+    assert events[0].timestamp_ms == 160
     assert events[0].confidence == pytest.approx(1.0)
 
 
 def test_confidence_scales_with_distance():
+    detector = SwipeDetector(min_distance=0.2)
+
+    events = _feed(detector, _trajectory((0.2, 0.5), (0.45, 0.5)))
+
+    assert len(events) == 1
+    assert events[0].confidence == pytest.approx(0.25 / (2 * 0.2))
+
+
+def test_confidence_is_capped_at_one():
     detector = SwipeDetector()
 
     events = _feed(detector, _trajectory((0.2, 0.5), (0.45, 0.5)))
 
     assert len(events) == 1
-    assert events[0].confidence == pytest.approx(0.25 / (2 * 0.18))
+    assert events[0].confidence == pytest.approx(min(1.0, 0.25 / (2 * 0.12)))
 
 
 def test_small_motion_emits_nothing():
@@ -67,13 +99,13 @@ def test_small_motion_emits_nothing():
 def test_motion_shorter_than_min_span_emits_nothing():
     detector = SwipeDetector()
 
-    assert _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), count=4, step=10)) == []
+    assert _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), count=4, step=20)) == []
 
 
 def test_large_jump_with_too_few_samples_emits_nothing():
     detector = SwipeDetector()
 
-    assert _feed(detector, [(0, (0.2, 0.5)), (100, (0.6, 0.5))]) == []
+    assert _feed(detector, [(0, (0.2, 0.5), None), (100, (0.6, 0.5), None)]) == []
 
 
 @pytest.mark.parametrize(
@@ -95,21 +127,20 @@ def test_cooldown_suppresses_second_swipe_then_allows_it():
     detector = SwipeDetector()
 
     events = _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
-    events += _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=100))
-    events += _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=700))
+    events += _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=200))
+    events += _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=800))
 
-    assert [event.timestamp_ms for event in events] == [80, 780]
+    # The first swipe fires at 160 and blocks the 280-360 attempt; the third one is
+    # outside the 600 ms cooldown and fires as soon as its window is long enough.
+    assert [event.timestamp_ms for event in events] == [160, 940]
 
 
 def test_none_clears_the_buffer():
     detector = SwipeDetector()
 
-    _feed(detector, [(0, (0.2, 0.5)), (20, (0.3, 0.5))])
+    _feed(detector, [(0, (0.2, 0.5), None), (20, (0.3, 0.5), None)])
     assert detector.update(None, 30) is None
-    events = _feed(
-        detector,
-        _trajectory((0.2, 0.5), (0.6, 0.5), t0=40),
-    )
+    events = _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=40))
 
     assert [event.label for event in events] == ["swipe_right"]
 
@@ -117,12 +148,9 @@ def test_none_clears_the_buffer():
 def test_timestamp_regression_clears_the_buffer():
     detector = SwipeDetector()
 
-    _feed(detector, [(100, (0.2, 0.5)), (120, (0.3, 0.5))])
-    events = _feed(detector, [(50, (0.2, 0.5))])
-    events += _feed(
-        detector,
-        _trajectory((0.2, 0.5), (0.6, 0.5), t0=50, step=20),
-    )
+    _feed(detector, [(100, (0.2, 0.5), None), (120, (0.3, 0.5), None)])
+    events = _feed(detector, [(50, (0.2, 0.5), None)])
+    events += _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=50))
 
     assert [event.label for event in events] == ["swipe_right"]
 
@@ -130,9 +158,229 @@ def test_timestamp_regression_clears_the_buffer():
 def test_reset_clears_buffer_and_cooldown():
     detector = SwipeDetector()
     _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
-    assert detector.update((0.6, 0.5), 100) is None
+    assert detector.update((0.6, 0.5), 200) is None
 
     detector.reset()
 
-    events = _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=100))
+    assert detector.last_diagnostics is None
+    events = _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5), t0=200))
     assert [event.label for event in events] == ["swipe_right"]
+
+
+def test_hand_entry_rise_emits_nothing_before_the_trajectory_starts():
+    detector = SwipeDetector()
+    rise = _linear((0.5, 0.95), (0.5, 0.30), count=8)
+
+    events = _feed(detector, [(timestamp, palm, None) for timestamp, palm in rise])
+
+    assert events == []
+    # Entry motion never settles, so no trajectory is accumulated at all.
+    assert detector.last_diagnostics is None
+
+
+def test_arc_out_and_back_emits_nothing():
+    detector = SwipeDetector()
+    points = [
+        (0.2, 0.5),
+        (0.3, 0.5),
+        (0.4, 0.5),
+        (0.5, 0.5),
+        (0.4, 0.5),
+    ]
+    samples: list[PosedSample] = [(index * 20, (0.2, 0.5), None) for index in range(_WARMUP)]
+    samples += [(80 + index * 20, palm, None) for index, palm in enumerate(points)]
+
+    events = _feed(detector, samples)
+
+    assert events == []
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.distance == pytest.approx(0.2)
+    assert diagnostics.path_length == pytest.approx(0.4)
+    assert diagnostics.straightness == pytest.approx(0.5)
+    assert diagnostics.rejected == "straightness"
+
+
+def test_pose_change_mid_trajectory_clears_the_buffer():
+    detector = SwipeDetector()
+    samples = _trajectory((0.2, 0.5), (0.6, 0.5))
+    posed = [
+        (timestamp, palm, "iloveyou" if timestamp >= 140 else "palm")
+        for timestamp, palm, _ in samples
+    ]
+
+    assert _feed(detector, posed) == []
+
+
+def test_pose_flicker_to_unknown_does_not_clear_the_buffer():
+    detector = SwipeDetector()
+    samples = _trajectory((0.2, 0.5), (0.6, 0.5))
+    posed: list[PosedSample] = []
+    for timestamp, palm, _ in samples:
+        if timestamp == 120:
+            pose = "unknown"
+        elif timestamp == 140:
+            pose = None
+        else:
+            pose = "palm"
+        posed.append((timestamp, palm, pose))
+
+    events = _feed(detector, posed)
+
+    assert [event.label for event in events] == ["swipe_right"]
+    assert events[0].timestamp_ms == 160
+
+
+def test_glitch_jump_restarts_track_and_still_detects_later_motion():
+    detector = SwipeDetector()
+    start = (0.2, 0.5)
+    glitched = (0.5, 0.5)
+    samples: list[PosedSample] = [(index * 20, start, None) for index in range(_WARMUP)]
+    samples.append((80, glitched, None))
+    samples += [(100 + index * 20, glitched, None) for index in range(_WARMUP)]
+    samples += [(180 + index * 20, (0.5 + 0.1 * (index + 1), 0.5), None) for index in range(4)]
+
+    events = _feed(detector, samples)
+
+    assert [event.label for event in events] == ["swipe_right"]
+    assert events[0].timestamp_ms == 240
+
+
+def test_diagnostics_reports_distance_rejection():
+    detector = SwipeDetector()
+
+    _feed(detector, _trajectory((0.2, 0.5), (0.3, 0.5)))
+
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.samples == 5
+    assert diagnostics.span_ms == 80
+    assert diagnostics.distance == pytest.approx(0.1)
+    assert diagnostics.path_length == pytest.approx(0.1)
+    assert diagnostics.straightness == pytest.approx(1.0)
+    assert diagnostics.rejected == "distance"
+
+
+def test_diagnostics_clears_rejection_after_firing():
+    detector = SwipeDetector()
+
+    events = _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
+
+    assert len(events) == 1
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.samples == 5
+    assert diagnostics.span_ms == 80
+    assert diagnostics.distance == pytest.approx(0.4)
+    assert diagnostics.path_length == pytest.approx(0.4)
+    assert diagnostics.straightness == pytest.approx(1.0)
+    assert diagnostics.rejected is None
+
+
+def test_hand_entry_from_bottom_edge_emits_nothing():
+    detector = SwipeDetector()
+    samples: list[PosedSample] = [
+        (index * 33, (0.5, 0.95 - 0.4 * index / 12), "unknown") for index in range(13)
+    ]
+
+    assert _feed(detector, samples) == []
+    assert detector.last_diagnostics is None
+
+
+def test_hand_entry_from_right_edge_emits_nothing():
+    detector = SwipeDetector()
+    samples: list[PosedSample] = [
+        (index * 33, (0.98 - 0.38 * index / 12, 0.5), "palm") for index in range(13)
+    ]
+
+    assert _feed(detector, samples) == []
+
+
+def test_swipe_immediately_after_hand_appears_is_ignored():
+    detector = SwipeDetector()
+    samples: list[PosedSample] = [
+        (index * 33, (0.3 + 0.35 * index / 6, 0.5), None) for index in range(7)
+    ]
+
+    assert _feed(detector, samples) == []
+
+
+def test_swipe_fires_after_two_still_samples():
+    """Warm-up eats the first four holds, so the settled gate opens right after them."""
+    detector = SwipeDetector()
+    hold = [(index * 33, (0.3, 0.5), None) for index in range(_WARMUP)]
+    movement = [(132 + index * 33, (0.3 + 0.1 * index, 0.5), None) for index in range(4)]
+
+    events = _feed(detector, hold + movement)
+
+    assert [event.label for event in events] == ["swipe_right"]
+    assert events[0].timestamp_ms == 231
+
+    # Without warm-up, the first still sample arms the gate and the trajectory starts
+    # at the next one, so a five-sample motion is long enough to fire.
+    unbuffered = SwipeDetector(warmup_samples=0)
+    samples: list[PosedSample] = [(0, (0.3, 0.5), None), (33, (0.3, 0.5), None)]
+    samples += [(66 + index * 33, (0.3 + 0.1 * index, 0.5), None) for index in range(5)]
+
+    assert [event.label for event in _feed(unbuffered, samples)] == ["swipe_right"]
+
+
+def test_settle_frames_and_epsilon_are_configurable():
+    strict = SwipeDetector(settle_frames=5)
+    samples: list[PosedSample] = [(0, (0.3, 0.5), None), (33, (0.3, 0.5), None)]
+    samples += [(66 + index * 33, (0.3 + 0.1 * index, 0.5), None) for index in range(4)]
+
+    assert _feed(strict, samples) == []
+    assert strict.last_diagnostics is None
+
+    # The same detector still fires once the palm has settled long enough.
+    patient = SwipeDetector(settle_frames=5)
+    settled: list[PosedSample] = [(index * 33, (0.3, 0.5), None) for index in range(8)]
+    settled += [(264 + index * 33, (0.3 + 0.1 * index, 0.5), None) for index in range(4)]
+
+    assert [event.label for event in _feed(patient, settled)] == ["swipe_right"]
+
+    # A zero epsilon never counts consecutive samples as still.
+    no_slack = SwipeDetector(settle_epsilon=0.0)
+
+    assert _feed(no_slack, _trajectory((0.2, 0.5), (0.6, 0.5))) == []
+    default_events = _feed(SwipeDetector(), _trajectory((0.2, 0.5), (0.6, 0.5)))
+    assert [event.label for event in default_events] == ["swipe_right"]
+
+
+def test_diagnostics_stay_none_until_the_trajectory_starts():
+    detector = SwipeDetector()
+    entry: list[PosedSample] = [
+        (index * 33, (0.5, 0.95 - 0.4 * index / 12), "unknown") for index in range(13)
+    ]
+
+    assert _feed(detector, entry) == []
+    assert detector.last_diagnostics is None
+
+    settled = SwipeDetector()
+    _feed(settled, [(index * 33, (0.5, 0.5), None) for index in range(6)])
+
+    assert settled.last_diagnostics is not None
+
+
+@pytest.mark.parametrize("step_ms", [33, 63])
+def test_fast_swipe_is_not_mistaken_for_a_detection_jump(step_ms):
+    """Speed must scale with elapsed time, not just with the absolute step size."""
+    detector = SwipeDetector()
+    hold = [(index * step_ms, (0.2, 0.5), None) for index in range(_WARMUP)]
+    # 0.25 per frame is a quick deliberate swipe at a 63 ms cadence.
+    movement = [
+        ((_WARMUP + index) * step_ms, (0.2 + 0.25 * index, 0.5), None) for index in range(1, 5)
+    ]
+
+    assert [event.label for event in _feed(detector, hold + movement)] == ["swipe_right"]
+
+
+def test_single_frame_teleport_is_still_rejected_as_a_jump():
+    detector = SwipeDetector()
+    hold = [(index * 33, (0.2, 0.5), None) for index in range(_WARMUP)]
+    # A 0.6 jump far exceeds the time-scaled tolerance for a single 33 ms step.
+    teleport = [(_WARMUP * 33, (0.8, 0.5), None)]
+
+    assert _feed(detector, hold + teleport) == []
+    assert detector.last_diagnostics is None

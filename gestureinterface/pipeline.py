@@ -42,7 +42,10 @@ class GesturePipeline:
         if hand is not None and len(hand.landmarks) > _PALM_LANDMARK:
             landmark = hand.landmarks[_PALM_LANDMARK]
             palm = (landmark.x, landmark.y)
-        swipe_event = self.swipes.update(palm, timestamp_ms)
+        if hand is not None:
+            swipe_event = self.swipes.update(palm, timestamp_ms, hand.gesture)
+        else:
+            swipe_event = self.swipes.update(None, timestamp_ms)
         if swipe_event is not None:
             events.append(swipe_event)
 

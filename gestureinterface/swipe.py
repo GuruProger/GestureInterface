@@ -3,82 +3,219 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from gestureinterface.events import GestureEvent
 
 Sample = tuple[int, float, float]
 
 _MIN_AXIS_RATIO = 1.5
+_NEUTRAL_POSES = frozenset({"unknown", None})
+
+
+@dataclass(frozen=True, slots=True)
+class SwipeDiagnostics:
+    """Snapshot of the last evaluated swipe window, for empirical threshold tuning."""
+
+    samples: int
+    span_ms: int
+    distance: float
+    path_length: float
+    straightness: float
+    rejected: str | None  # "samples", "span", "distance", "straightness", "axis" or None
 
 
 class SwipeDetector:
-    """Emit one ``instant`` event when the palm moves far and fast enough."""
+    """Emit one ``instant`` event when the palm moves far, straight and fast enough."""
 
     def __init__(
         self,
-        min_distance: float = 0.18,
+        min_distance: float = 0.12,
         max_window_ms: int = 400,
         min_span_ms: int = 80,
-        min_samples: int = 3,
+        min_samples: int = 4,
         cooldown_ms: int = 600,
+        min_straightness: float = 0.85,
+        max_jump: float = 0.12,
+        max_jump_speed: float = 4.0,
+        warmup_samples: int = 4,
+        settle_frames: int = 2,
+        settle_epsilon: float = 0.015,
     ) -> None:
         self._min_distance = min_distance
         self._max_window_ms = max_window_ms
         self._min_span_ms = min_span_ms
         self._min_samples = min_samples
         self._cooldown_ms = cooldown_ms
+        self._min_straightness = min_straightness
+        self._max_jump = max_jump
+        self._max_jump_speed = max_jump_speed
+        self._warmup_samples = warmup_samples
+        self._settle_frames = settle_frames
+        self._settle_epsilon = settle_epsilon
         self._samples: list[Sample] = []
+        self._anchor: Sample | None = None
+        self._track_samples = 0
         self._last_timestamp_ms: int | None = None
         self._last_fire_ms: int | None = None
+        self._last_pose: str | None = None
+        self._buffer_pose: str | None = None
+        self._still_frames = 0
+        self._last_point: tuple[float, float] | None = None
+        self.last_diagnostics: SwipeDiagnostics | None = None
 
     def reset(self) -> None:
-        """Clear the trajectory buffer, timestamp history and cooldown."""
-        self._samples.clear()
+        """Clear the trajectory buffer, tracking history, cooldown and diagnostics."""
+        self._clear_trajectory()
+        self._anchor = None
+        self._track_samples = 0
         self._last_timestamp_ms = None
         self._last_fire_ms = None
+        self._last_pose = None
+        self._still_frames = 0
+        self._last_point = None
+        self.last_diagnostics = None
 
-    def update(self, palm: tuple[float, float] | None, timestamp_ms: int) -> GestureEvent | None:
+    def update(
+        self,
+        palm: tuple[float, float] | None,
+        timestamp_ms: int,
+        pose: str | None = None,
+    ) -> GestureEvent | None:
         """Feed a normalized palm position and return a swipe event when one completes."""
         if palm is None:
-            self._samples.clear()
+            self._clear_trajectory()
+            self._anchor = None
+            self._track_samples = 0
+            self._last_pose = None
+            self._still_frames = 0
+            self._last_point = None
             return None
 
         if self._last_timestamp_ms is not None and timestamp_ms < self._last_timestamp_ms:
-            self._samples.clear()
+            self._clear_trajectory()
+            self._track_samples = 0
+            self._still_frames = 0
+            self._last_point = None
         self._last_timestamp_ms = timestamp_ms
 
         if self._last_fire_ms is not None and timestamp_ms - self._last_fire_ms < self._cooldown_ms:
-            self._samples.clear()
+            self._clear_trajectory()
+            self._still_frames = 0
+            self._last_point = None
             return None
+
+        if self._anchor is not None:
+            _, anchor_x, anchor_y = self._anchor
+            elapsed_s = max(0.0, (timestamp_ms - self._anchor[0]) / 1000.0)
+            # Tolerance grows with elapsed time: position uncertainty accumulates
+            # between samples, so a slow stream must permit larger steps. Using an
+            # additive term keeps a fixed absolute jump catch without capping how
+            # fast a genuine swipe may be.
+            tolerance = self._max_jump + self._max_jump_speed * elapsed_s
+            if math.hypot(palm[0] - anchor_x, palm[1] - anchor_y) > tolerance:
+                # A detection discontinuity must never become a swipe anchor.
+                self._clear_trajectory()
+                self._track_samples = 0
+                self._still_frames = 0
+                self._last_point = None
+
+        previous_point = self._last_point
+        was_settled = self._still_frames >= self._settle_frames
+
+        self._track_samples += 1
+        self._anchor = (timestamp_ms, palm[0], palm[1])
+
+        # A trajectory may only start once the palm has held nearly still; otherwise a
+        # limb entering the frame reads as a long, straight, fast swipe.
+        step = (
+            math.hypot(palm[0] - previous_point[0], palm[1] - previous_point[1])
+            if previous_point is not None
+            else None
+        )
+        if step is not None and step < self._settle_epsilon:
+            self._still_frames += 1
+        else:
+            self._still_frames = 0
+        self._last_point = palm
+
+        if self._track_samples <= self._warmup_samples:
+            # Suppress hand-entry artifacts while the track settles.
+            return None
+
+        if not self._samples and not was_settled:
+            self.last_diagnostics = None
+            return None
+
+        if pose not in _NEUTRAL_POSES:
+            self._last_pose = pose
+        current_pose = self._last_pose
+        if self._samples:
+            if self._buffer_pose is None:
+                self._buffer_pose = current_pose
+            elif current_pose is not None and current_pose != self._buffer_pose:
+                # The static gesture changed mid-trajectory: reject the swipe.
+                self._clear_trajectory()
+                return None
 
         self._samples.append((timestamp_ms, palm[0], palm[1]))
         cutoff = timestamp_ms - self._max_window_ms
         self._samples = [sample for sample in self._samples if sample[0] >= cutoff]
+        if self._buffer_pose is None:
+            self._buffer_pose = current_pose
 
-        if len(self._samples) < self._min_samples:
-            return None
-
-        start_time, start_x, start_y = self._samples[0]
-        if timestamp_ms - start_time < self._min_span_ms:
-            return None
-
-        dx = palm[0] - start_x
-        dy = palm[1] - start_y
+        first_time, first_x, first_y = self._samples[0]
+        span_ms = timestamp_ms - first_time
+        dx = palm[0] - first_x
+        dy = palm[1] - first_y
         distance = math.hypot(dx, dy)
-        if distance <= self._min_distance:
+        path_length = 0.0
+        for previous, current in zip(self._samples, self._samples[1:], strict=False):
+            path_length += math.hypot(current[1] - previous[1], current[2] - previous[2])
+        straightness = distance / path_length if path_length > 0.0 else 0.0
+
+        label: str | None = None
+        rejected: str | None = None
+        if len(self._samples) < self._min_samples:
+            rejected = "samples"
+        elif span_ms < self._min_span_ms:
+            rejected = "span"
+        elif distance <= self._min_distance:
+            rejected = "distance"
+        elif straightness < self._min_straightness:
+            rejected = "straightness"
+        else:
+            label = self._direction_label(dx, dy)
+            if label is None:
+                rejected = "axis"
+
+        self.last_diagnostics = SwipeDiagnostics(
+            samples=len(self._samples),
+            span_ms=span_ms,
+            distance=distance,
+            path_length=path_length,
+            straightness=straightness,
+            rejected=rejected,
+        )
+        if label is None:
             return None
 
+        self._clear_trajectory()
+        self._last_fire_ms = timestamp_ms
+        confidence = min(1.0, distance / (2 * self._min_distance))
+        return GestureEvent(label, confidence, timestamp_ms, "instant")
+
+    def _clear_trajectory(self) -> None:
+        self._samples.clear()
+        self._buffer_pose = None
+
+    @staticmethod
+    def _direction_label(dx: float, dy: float) -> str | None:
         abs_x, abs_y = abs(dx), abs(dy)
         if abs_x >= abs_y:
             if abs_y > 0 and abs_x / abs_y < _MIN_AXIS_RATIO:
                 return None
-            label = "swipe_right" if dx > 0 else "swipe_left"
-        else:
-            if abs_x > 0 and abs_y / abs_x < _MIN_AXIS_RATIO:
-                return None
-            label = "swipe_down" if dy > 0 else "swipe_up"
-
-        self._samples.clear()
-        self._last_fire_ms = timestamp_ms
-        confidence = min(1.0, distance / (2 * self._min_distance))
-        return GestureEvent(label, confidence, timestamp_ms, "instant")
+            return "swipe_right" if dx > 0 else "swipe_left"
+        if abs_x > 0 and abs_y / abs_x < _MIN_AXIS_RATIO:
+            return None
+        return "swipe_down" if dy > 0 else "swipe_up"
