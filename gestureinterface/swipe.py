@@ -22,6 +22,11 @@ class SwipeDiagnostics:
     distance: float
     path_length: float
     straightness: float
+    dx: float
+    dy: float
+    start: tuple[float, float]
+    end: tuple[float, float]
+    label: str | None  # emitted direction, or None when the window was rejected
     rejected: str | None  # "samples", "span", "distance", "straightness", "axis" or None
 
 
@@ -90,6 +95,9 @@ class SwipeDetector:
             self._last_pose = None
             self._still_frames = 0
             self._last_point = None
+            # Do not keep reporting the last window: with no hand in frame the debug
+            # stream would otherwise repeat a stale "fired" line for seconds.
+            self.last_diagnostics = None
             return None
 
         if self._last_timestamp_ms is not None and timestamp_ms < self._last_timestamp_ms:
@@ -97,12 +105,14 @@ class SwipeDetector:
             self._track_samples = 0
             self._still_frames = 0
             self._last_point = None
+            self.last_diagnostics = None
         self._last_timestamp_ms = timestamp_ms
 
         if self._last_fire_ms is not None and timestamp_ms - self._last_fire_ms < self._cooldown_ms:
             self._clear_trajectory()
             self._still_frames = 0
             self._last_point = None
+            self.last_diagnostics = None
             return None
 
         if self._anchor is not None:
@@ -119,6 +129,7 @@ class SwipeDetector:
                 self._track_samples = 0
                 self._still_frames = 0
                 self._last_point = None
+                self.last_diagnostics = None
 
         previous_point = self._last_point
         was_settled = self._still_frames >= self._settle_frames
@@ -141,6 +152,7 @@ class SwipeDetector:
 
         if self._track_samples <= self._warmup_samples:
             # Suppress hand-entry artifacts while the track settles.
+            self.last_diagnostics = None
             return None
 
         if not self._samples and not was_settled:
@@ -156,6 +168,7 @@ class SwipeDetector:
             elif current_pose is not None and current_pose != self._buffer_pose:
                 # The static gesture changed mid-trajectory: reject the swipe.
                 self._clear_trajectory()
+                self.last_diagnostics = None
                 return None
 
         self._samples.append((timestamp_ms, palm[0], palm[1]))
@@ -195,6 +208,11 @@ class SwipeDetector:
             distance=distance,
             path_length=path_length,
             straightness=straightness,
+            dx=dx,
+            dy=dy,
+            start=(first_x, first_y),
+            end=(palm[0], palm[1]),
+            label=label,
             rejected=rejected,
         )
         if label is None:

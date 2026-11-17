@@ -261,6 +261,41 @@ def test_diagnostics_reports_distance_rejection():
     assert diagnostics.rejected == "distance"
 
 
+def test_fired_diagnostics_reports_direction_and_endpoints():
+    detector = SwipeDetector()
+
+    _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
+
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.label == "swipe_right"
+    assert diagnostics.dx == pytest.approx(0.4)
+    assert diagnostics.dy == pytest.approx(0.0)
+    assert diagnostics.start == pytest.approx((0.2, 0.5))
+    assert diagnostics.end == pytest.approx((0.6, 0.5))
+
+
+def test_diagnostics_clears_while_the_hand_is_absent():
+    detector = SwipeDetector()
+    _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
+    assert detector.last_diagnostics is not None
+
+    detector.update(None, 200)
+
+    # Otherwise the demo repeats the stale "fired" line for the whole absence.
+    assert detector.last_diagnostics is None
+
+
+def test_diagnostics_clears_during_cooldown():
+    detector = SwipeDetector()
+    _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
+    assert detector.last_diagnostics is not None
+
+    detector.update((0.6, 0.5), 200)
+
+    assert detector.last_diagnostics is None
+
+
 def test_diagnostics_clears_rejection_after_firing():
     detector = SwipeDetector()
 

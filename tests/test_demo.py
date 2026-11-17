@@ -65,6 +65,14 @@ def _hand_at(x: float, y: float = 0.5, gesture: str = "unknown", score: float = 
     return HandResult(landmarks, "Right", 0, gesture, score)
 
 
+def _fake_clock(monkeypatch, count: int, step_ms: int = 33) -> None:
+    """Drive ``demo.time`` at a deterministic frame cadence."""
+    ticks = iter(range(0, step_ms * count, step_ms))
+    monkeypatch.setattr(
+        "gestureinterface.demo.time.perf_counter_ns", lambda: next(ticks) * 1_000_000
+    )
+
+
 def test_frame_rate_from_constant_intervals():
     rate = FrameRate()
     rate.update(0)
@@ -221,6 +229,36 @@ def test_run_swipe_debug_prints_diagnostics_headless(capsys):
     output = capsys.readouterr().out
     assert "swipe-debug:" in output
     assert "rejected=samples" in output
+
+
+def test_run_swipe_debug_reports_direction_when_it_fires(monkeypatch, capsys):
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7]
+    hands = [_hand_at(x) for x in positions]
+    source = _DummySource([np.zeros((480, 640, 3), dtype=np.uint8)] * len(hands))
+    _fake_clock(monkeypatch, len(hands))
+    monkeypatch.setattr("gestureinterface.demo.cv2.imshow", lambda *_a, **_k: None)
+    monkeypatch.setattr("gestureinterface.demo.cv2.waitKey", lambda *_a, **_k: -1)
+    monkeypatch.setattr("gestureinterface.demo.cv2.destroyAllWindows", lambda: None)
+
+    run(source, _SequenceDetector(hands), display=True, swipes=SwipeDetector(), swipe_debug=True)
+
+    output = capsys.readouterr().out
+    assert "event: swipe_right (instant" in output
+    assert "swipe-debug: dir=swipe_right" in output
+    assert "rejected=fired" in output
+
+
+def test_run_swipe_debug_never_repeats_an_unchanged_window(monkeypatch, capsys):
+    _fake_clock(monkeypatch, 60)
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 40
+
+    run(StaticImageSource(frames), _DummyDetector([_hand()]), display=False, swipe_debug=True)
+
+    lines = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("swipe-debug:")
+    ]
+    assert lines
+    assert len(lines) == len(set(lines))
 
 
 class _FakeCameraSource:

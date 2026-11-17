@@ -15,7 +15,7 @@ from gestureinterface.detector import HandDetector, MPGestureDetector
 from gestureinterface.frame_source import CameraSource, FrameSource
 from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH
 from gestureinterface.pipeline import GesturePipeline
-from gestureinterface.swipe import SwipeDetector
+from gestureinterface.swipe import SwipeDetector, SwipeDiagnostics
 
 
 class FrameRate:
@@ -48,6 +48,23 @@ def process_frame(image: np.ndarray, detector: HandDetector, fps: float | None) 
     return annotated
 
 
+def format_swipe_diagnostics(diagnostics: SwipeDiagnostics) -> str:
+    """Render one diagnostics snapshot; ``rejected=fired`` carries the emitted label."""
+    reason = "fired" if diagnostics.rejected is None else diagnostics.rejected
+    direction = diagnostics.label or "none"
+    return (
+        f"swipe-debug: dir={direction} "
+        f"dx={diagnostics.dx:+.3f} dy={diagnostics.dy:+.3f} "
+        f"dist={diagnostics.distance:.3f} "
+        f"path={diagnostics.path_length:.3f} "
+        f"straight={diagnostics.straightness:.3f} "
+        f"span={diagnostics.span_ms} samples={diagnostics.samples} "
+        f"start=({diagnostics.start[0]:.2f},{diagnostics.start[1]:.2f}) "
+        f"end=({diagnostics.end[0]:.2f},{diagnostics.end[1]:.2f}) "
+        f"rejected={reason}"
+    )
+
+
 def run(
     source: FrameSource,
     detector: HandDetector,
@@ -62,6 +79,7 @@ def run(
     frame_rate = FrameRate()
     processed = 0
     pipeline = GesturePipeline(detector, swipes=swipes)
+    last_diagnostics: SwipeDiagnostics | None = None
 
     try:
         while max_frames is None or processed < max_frames:
@@ -74,20 +92,18 @@ def run(
             fps = frame_rate.update(now_ms)
             annotated, events = pipeline.process(frame, now_ms, fps)
 
-            if not display:
-                for event in events:
-                    print(f"event: {event.label} ({event.phase}, {event.confidence:.2f})")
+            # Always log events to stdout: the on-screen overlay is unreadable while
+            # copying behaviour from a live run, and direction is the whole point.
+            for event in events:
+                print(f"event: {event.label} ({event.phase}, {event.confidence:.2f})")
 
-            if swipe_debug and pipeline.swipes.last_diagnostics is not None:
+            if swipe_debug:
                 diagnostics = pipeline.swipes.last_diagnostics
-                reason = "fired" if diagnostics.rejected is None else diagnostics.rejected
-                print(
-                    f"swipe-debug: dist={diagnostics.distance:.3f} "
-                    f"path={diagnostics.path_length:.3f} "
-                    f"straight={diagnostics.straightness:.3f} "
-                    f"span={diagnostics.span_ms} samples={diagnostics.samples} "
-                    f"rejected={reason}"
-                )
+                if diagnostics is None:
+                    last_diagnostics = None
+                elif diagnostics != last_diagnostics:
+                    print(format_swipe_diagnostics(diagnostics))
+                    last_diagnostics = diagnostics
 
             if display:
                 cv2.imshow(window_name, annotated)
@@ -156,7 +172,9 @@ def main(argv: list[str] | None = None) -> None:
     if "FFMPEG" in source.backend_name.upper():
         print(
             "warning: camera fell back to the FFMPEG backend, which buffers frames "
-            "and adds noticeable latency; the V4L2 device is probably busy or missing",
+            "and adds noticeable latency; the V4L2 device is busy or missing. Try another "
+            "index: on laptops the capture node is usually 0 and the extra /dev/videoN "
+            "nodes are metadata",
             file=sys.stderr,
         )
 
