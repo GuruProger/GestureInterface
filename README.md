@@ -7,9 +7,11 @@ adds rule-based swipe events. `GesturePipeline` composes detection, event genera
 overlay drawing. Frames never leave the process — there is no network transport in this stage.
 
 The window is a **selfie view**: frames are mirrored horizontally before detection and
-display. MediaPipe assumes mirrored (front-camera) input for handedness, so the reported
-`Left`/`Right` label should match the user looking at the screen. The mirroring decision is
-made once, in `GesturePipeline.process`; nothing else flips the frame.
+display. The mirroring decision is made once, in `GesturePipeline.process`; nothing else
+flips the frame. MediaPipe's documentation is contradictory about whether mirrored input
+already matches the subject's handedness or must be inverted, so the code does **not** flip
+the reported `Left`/`Right` label. This assumption is pending the physical mirroring test
+(plan Task 0, Step 2); if that test shows inverted labels, swap them in one place.
 
 ## Gestures and labels
 
