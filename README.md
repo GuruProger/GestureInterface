@@ -96,21 +96,26 @@ uv run python -m gestureinterface --no-display --max-frames 120
 
 The CLI is unchanged from Stage 1: `--camera-index`, `--model`, `--max-frames` and
 `--no-display`, plus the swipe tuning flags `--swipe-min-distance` and `--swipe-debug`.
-Every event is printed to stdout as `event: <label> (<phase>, <confidence>)` whether or not
-the window is shown; a headless run also ends with the frame/FPS summary. With
+Every event is printed to stdout as `event: <label> (<phase>, <confidence>) t=<ms>` whether
+or not the window is shown; a headless run also ends with the frame/FPS summary. With
 `--swipe-debug` each new swipe window prints one line:
 
 ```
 swipe-debug: dir=swipe_right dx=+0.190 dy=-0.020 dist=0.190 path=0.220 straight=0.861
   speed=0.52 tail=1.27 span=368 samples=12 start=(0.31,0.52) end=(0.50,0.51) rejected=fired
+  t=184250 pose=palm
 ```
 
 `dir` is the direction that fired (`none` for a rejected window), `speed`/`tail` are the net
 displacement per second over the whole window and over its last three samples (a hand
 entering or leaving the frame usually has a much higher `tail` than a deliberate swipe), and
 `start`/`end` are the normalized window endpoints — entry begins and exit ends near an image
-edge. Unchanged windows are not repeated, so one physical action produces one line per new
-frame of motion rather than a stale line every frame.
+edge. `pose` is the raw static-gesture label seen in that frame, and `t` is the timestamp of
+the first frame the window state was observed. After a fire the window is reported with
+`rejected=cooldown` for the 600 ms cooldown, which shows whether the palm stays in frame;
+`swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the hand leaving and re-entering.
+Unchanged windows are not repeated, so one physical action produces one line per new frame of
+motion rather than a stale line every frame.
 
 ## Camera
 

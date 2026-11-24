@@ -62,7 +62,8 @@ def format_swipe_diagnostics(diagnostics: SwipeDiagnostics) -> str:
         f"span={diagnostics.span_ms} samples={diagnostics.samples} "
         f"start=({diagnostics.start[0]:.2f},{diagnostics.start[1]:.2f}) "
         f"end=({diagnostics.end[0]:.2f},{diagnostics.end[1]:.2f}) "
-        f"rejected={reason}"
+        f"rejected={reason} t={diagnostics.timestamp_ms} "
+        f"pose={diagnostics.pose or 'none'}"
     )
 
 
@@ -81,6 +82,7 @@ def run(
     processed = 0
     pipeline = GesturePipeline(detector, swipes=swipes)
     last_diagnostics: SwipeDiagnostics | None = None
+    last_present: bool | None = None
 
     try:
         while max_frames is None or processed < max_frames:
@@ -96,9 +98,18 @@ def run(
             # Always log events to stdout: the on-screen overlay is unreadable while
             # copying behaviour from a live run, and direction is the whole point.
             for event in events:
-                print(f"event: {event.label} ({event.phase}, {event.confidence:.2f})")
+                print(
+                    f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
+                    f"t={event.timestamp_ms}"
+                )
 
             if swipe_debug:
+                present = pipeline.swipes.hand_present
+                if present != last_present and last_present is not None:
+                    state = "found" if present else "lost"
+                    print(f"swipe-debug: hand-{state} t={now_ms}")
+                last_present = present
+
                 diagnostics = pipeline.swipes.last_diagnostics
                 if diagnostics is None:
                     last_diagnostics = None

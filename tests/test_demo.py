@@ -37,6 +37,18 @@ class _SequenceDetector(_DummyDetector):
         return [self._hands.pop(0)] if self._hands else []
 
 
+class _PatternDetector(_DummyDetector):
+    """Return the next hand list (which may be empty) on each ``detect`` call."""
+
+    def __init__(self, pattern: list[list[HandResult]]) -> None:
+        super().__init__()
+        self._pattern = list(pattern)
+
+    def detect(self, image: np.ndarray) -> list[HandResult]:
+        super().detect(image)
+        return self._pattern.pop(0) if self._pattern else []
+
+
 class _DummySource:
     def __init__(self, frames: list[np.ndarray]) -> None:
         self._frames = list(frames)
@@ -229,6 +241,20 @@ def test_run_swipe_debug_prints_diagnostics_headless(capsys):
     output = capsys.readouterr().out
     assert "swipe-debug:" in output
     assert "rejected=samples" in output
+    assert " t=" in output
+    assert " pose=" in output
+
+
+def test_run_swipe_debug_reports_hand_loss_and_return(monkeypatch, capsys):
+    _fake_clock(monkeypatch, 6)
+    pattern = [[_hand()], [_hand()], [], [], [_hand()]]
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 5
+
+    run(StaticImageSource(frames), _PatternDetector(pattern), display=False, swipe_debug=True)
+
+    output = capsys.readouterr().out
+    assert "swipe-debug: hand-lost t=" in output
+    assert "swipe-debug: hand-found t=" in output
 
 
 def test_run_swipe_debug_reports_direction_when_it_fires(monkeypatch, capsys):

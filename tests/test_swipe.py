@@ -275,6 +275,30 @@ def test_fired_diagnostics_reports_direction_and_endpoints():
     assert diagnostics.tail_speed == pytest.approx(5.0)
     assert diagnostics.start == pytest.approx((0.2, 0.5))
     assert diagnostics.end == pytest.approx((0.6, 0.5))
+    assert diagnostics.pose is None
+    assert diagnostics.timestamp_ms == 160
+
+
+def test_diagnostics_carries_timestamp_and_raw_pose():
+    detector = SwipeDetector()
+
+    _feed(detector, _trajectory((0.2, 0.5), (0.3, 0.5), pose="palm"))
+
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.timestamp_ms == 160
+    assert diagnostics.pose == "palm"
+
+
+def test_hand_present_tracks_palm_visibility():
+    detector = SwipeDetector()
+    assert detector.hand_present is False
+
+    detector.update((0.2, 0.5), 0)
+    assert detector.hand_present is True
+
+    detector.update(None, 20)
+    assert detector.hand_present is False
 
 
 def test_diagnostics_clears_while_the_hand_is_absent():
@@ -288,14 +312,21 @@ def test_diagnostics_clears_while_the_hand_is_absent():
     assert detector.last_diagnostics is None
 
 
-def test_diagnostics_clears_during_cooldown():
+def test_diagnostics_reports_cooldown_tracking():
     detector = SwipeDetector()
     _feed(detector, _trajectory((0.2, 0.5), (0.6, 0.5)))
     assert detector.last_diagnostics is not None
 
     detector.update((0.6, 0.5), 200)
 
-    assert detector.last_diagnostics is None
+    # The cooldown window still shows where the palm is, so a post-fire log
+    # reveals whether the hand stays in frame or is already leaving.
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.rejected == "cooldown"
+    assert diagnostics.samples == 0
+    assert diagnostics.start == pytest.approx((0.6, 0.5))
+    assert diagnostics.timestamp_ms == 200
 
 
 def test_diagnostics_clears_rejection_after_firing():

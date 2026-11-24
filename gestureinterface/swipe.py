@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from gestureinterface.events import GestureEvent
 
@@ -29,7 +29,10 @@ class SwipeDiagnostics:
     start: tuple[float, float]
     end: tuple[float, float]
     label: str | None  # emitted direction, or None when the window was rejected
-    rejected: str | None  # "samples", "span", "distance", "straightness", "axis" or None
+    rejected: str | None  # samples|span|distance|straightness|axis|cooldown|None
+    pose: str | None  # raw static-gesture label seen in this frame
+    # Excluded from equality so a stable window is not reprinted every frame.
+    timestamp_ms: int = field(compare=False)
 
 
 class SwipeDetector:
@@ -69,7 +72,13 @@ class SwipeDetector:
         self._buffer_pose: str | None = None
         self._still_frames = 0
         self._last_point: tuple[float, float] | None = None
+        self._hand_present = False
         self.last_diagnostics: SwipeDiagnostics | None = None
+
+    @property
+    def hand_present(self) -> bool:
+        """Whether the last :meth:`update` call carried a palm position."""
+        return self._hand_present
 
     def reset(self) -> None:
         """Clear the trajectory buffer, tracking history, cooldown and diagnostics."""
@@ -81,6 +90,7 @@ class SwipeDetector:
         self._last_pose = None
         self._still_frames = 0
         self._last_point = None
+        self._hand_present = False
         self.last_diagnostics = None
 
     def update(
@@ -97,10 +107,13 @@ class SwipeDetector:
             self._last_pose = None
             self._still_frames = 0
             self._last_point = None
+            self._hand_present = False
             # Do not keep reporting the last window: with no hand in frame the debug
             # stream would otherwise repeat a stale "fired" line for seconds.
             self.last_diagnostics = None
             return None
+
+        self._hand_present = True
 
         if self._last_timestamp_ms is not None and timestamp_ms < self._last_timestamp_ms:
             self._clear_trajectory()
@@ -114,7 +127,25 @@ class SwipeDetector:
             self._clear_trajectory()
             self._still_frames = 0
             self._last_point = None
-            self.last_diagnostics = None
+            # Keep reporting the current palm position during the cooldown: after a
+            # candidate fire this shows whether the hand stays in frame or is leaving.
+            self.last_diagnostics = SwipeDiagnostics(
+                samples=0,
+                span_ms=0,
+                distance=0.0,
+                path_length=0.0,
+                straightness=0.0,
+                dx=0.0,
+                dy=0.0,
+                speed=0.0,
+                tail_speed=0.0,
+                start=(palm[0], palm[1]),
+                end=(palm[0], palm[1]),
+                label=None,
+                rejected="cooldown",
+                pose=pose,
+                timestamp_ms=timestamp_ms,
+            )
             return None
 
         if self._anchor is not None:
@@ -223,6 +254,8 @@ class SwipeDetector:
             end=(palm[0], palm[1]),
             label=label,
             rejected=rejected,
+            pose=pose,
+            timestamp_ms=timestamp_ms,
         )
         if label is None:
             return None
