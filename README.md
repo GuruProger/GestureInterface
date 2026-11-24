@@ -114,14 +114,19 @@ frame of motion rather than a stale line every frame.
 
 ## Camera
 
-`CameraSource` opens the device through the V4L2 backend, forces MJPG, sets the requested
-resolution/FPS and shrinks the driver buffer to one frame; that combination keeps `read()`
-around one frame interval instead of queueing stale frames. At startup the demo prints what
-the driver actually granted:
+`CameraSource` opens the device through the V4L2 backend, forces MJPG and requests the
+resolution/FPS. It deliberately leaves `CAP_PROP_BUFFERSIZE` at the driver default: on the
+V4L2/OpenCV stack measured here, asking for a one-frame buffer drops capture from ~17 to
+~8 FPS (120 ms per frame) without reducing latency, because the driver renegotiates the
+stream. At startup the demo prints what the driver reports:
 
 ```
 camera: index=0 backend=V4L2 640x480@30
 ```
+
+That number is what the driver negotiated, not a measurement. The demo's exit summary
+prints the FPS actually reached; `scripts/benchmark_pipeline.py` reports capture and
+process percentiles separately.
 
 If OpenCV could not open the V4L2 device it falls back to the default backend and prints a
 warning, because the FFMPEG fallback buffers frames and makes the stream feel 0.5-1 s behind.
@@ -130,9 +135,11 @@ Use `--camera-index 0`. On a laptop with a single webcam the extra `/dev/videoN`
 to the same physical sensor (metadata/IR/second node); opening them usually succeeds through
 FFMPEG and yields the delayed, buffered picture described in the warning.
 
-An idle webcam dropping to ~16 FPS while motion or a hand in view restores ~30 FPS is
-auto-exposure, not the pipeline: a dark empty scene lengthens the exposure and halves the
-frame rate. More light or a fixed manual exposure keeps the rate steady.
+Frame rate is dominated by the camera and its exposure, not by `GesturePipeline`: MediaPipe
+takes ~25 ms per frame at 640x480 here. In low light auto-exposure lengthens the exposure and
+the camera settles at ~17 FPS at every resolution; brighter, even lighting is the reliable
+way back to 30 FPS. Forcing manual exposure can unlock 30 FPS but underexposes the image
+unless the scene is bright, so it is not set by default.
 
 ## Evaluation
 

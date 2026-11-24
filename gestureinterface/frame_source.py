@@ -43,10 +43,12 @@ def _open_capture(camera_index: int, width: int, height: int, fps: int) -> cv2.V
     two-argument constructor is the fallback for hosts without V4L2.
 
     MJPG is forced because uncompressed frames exceed USB bandwidth and the
-    driver then throttles the stream; a one-frame driver buffer keeps stale
-    frames from queueing up and adding latency to every ``read()``.
-    ``set()`` returns ``False`` on drivers that reject a property, so the
-    return values are deliberately ignored: the stream is still usable.
+    driver then throttles the stream. ``CAP_PROP_BUFFERSIZE`` is deliberately
+    left alone: on the V4L2/OpenCV stack used here, asking for a one-frame
+    buffer renegotiates the stream to 8 fps (120 ms per frame) instead of the
+    16-30 fps it delivers with the driver default. ``set()`` returns ``False``
+    on drivers that reject a property, so the return values are deliberately
+    ignored: the stream is still usable.
     """
     capture = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
     if not capture.isOpened():
@@ -58,7 +60,6 @@ def _open_capture(camera_index: int, width: int, height: int, fps: int) -> cv2.V
         capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         capture.set(cv2.CAP_PROP_FPS, fps)
-        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return capture
 
 

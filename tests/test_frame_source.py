@@ -59,7 +59,6 @@ def _expected_settings(width: int, height: int, fps: int) -> list[tuple[int, flo
         (frame_source.cv2.CAP_PROP_FRAME_WIDTH, width),
         (frame_source.cv2.CAP_PROP_FRAME_HEIGHT, height),
         (frame_source.cv2.CAP_PROP_FPS, fps),
-        (frame_source.cv2.CAP_PROP_BUFFERSIZE, 1),
     ]
 
 
@@ -116,6 +115,16 @@ def test_open_capture_requests_v4l2_and_configures_mjpg(monkeypatch):
     assert result is capture
     assert factory.calls == [(0, frame_source.cv2.CAP_V4L2)]
     assert capture.sets == _expected_settings(1280, 720, 60)
+
+
+def test_open_capture_does_not_shrink_driver_buffer(monkeypatch):
+    """A one-frame buffer halves the frame rate on the V4L2 stack we target."""
+    capture = _FakeCapture(opened=True)
+    monkeypatch.setattr(frame_source.cv2, "VideoCapture", _FakeVideoCaptureFactory([capture]))
+
+    frame_source._open_capture(0, 640, 480, 30)
+
+    assert all(prop != frame_source.cv2.CAP_PROP_BUFFERSIZE for prop, _ in capture.sets)
 
 
 def test_open_capture_falls_back_when_v4l2_is_unavailable(monkeypatch):
