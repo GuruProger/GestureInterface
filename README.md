@@ -36,7 +36,7 @@ from the palm trajectory (landmark 9) with these defaults:
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `min_distance` | `0.12` | normalized net displacement from the buffer start |
+| `min_distance` | `0.10` | normalized net displacement from the buffer start |
 | `max_window_ms` | `400` | samples older than this are dropped |
 | `min_span_ms` | `80` | minimum time between first and last sample |
 | `min_samples` | `4` | minimum buffered samples before a swipe can fire |
@@ -54,7 +54,9 @@ from the palm trajectory (landmark 9) with these defaults:
 A swipe fires once when the net displacement exceeds `min_distance`, the path is at least
 `min_straightness` straight and the dominant axis is at least 1.5x the other axis; confidence
 is `min(1.0, distance / (2 * min_distance))`. The window usually crosses `min_distance` in the
-middle of the movement, so the event is emitted only after the post-roll below. Five guards
+middle of the movement, so the event is emitted only after the post-roll below. In recorded
+live runs a deliberate swipe displaced 0.10-0.21 while holding the palm still drifted at most
+0.05, so the floor is set at 0.10. Five guards
 keep the detector from inventing swipes out of ordinary behaviour:
 
 - **Settled start** — a trajectory only begins after `settle_frames` nearly still updates, so

@@ -96,13 +96,22 @@ def test_confidence_is_capped_at_one():
     events = _feed(detector, _trajectory((0.2, 0.5), (0.45, 0.5)))
 
     assert len(events) == 1
-    assert events[0].confidence == pytest.approx(min(1.0, 0.25 / (2 * 0.12)))
+    assert events[0].confidence == pytest.approx(min(1.0, 0.25 / (2 * 0.10)))
 
 
 def test_small_motion_emits_nothing():
     detector = _detector()
 
     assert _feed(detector, _trajectory((0.5, 0.5), (0.55, 0.5))) == []
+
+
+def test_motion_just_over_the_distance_floor_fires():
+    """Live runs produced intended swipes of 0.10-0.12, not the 0.15+ of early tests."""
+    detector = _detector()
+
+    events = _feed(detector, _trajectory((0.4, 0.5), (0.51, 0.5)))
+
+    assert [event.label for event in events] == ["swipe_right"]
 
 
 def test_motion_shorter_than_min_span_emits_nothing():

@@ -51,7 +51,7 @@ class SwipeDetector:
 
     def __init__(
         self,
-        min_distance: float = 0.12,
+        min_distance: float = 0.10,
         max_window_ms: int = 400,
         min_span_ms: int = 80,
         min_samples: int = 4,
