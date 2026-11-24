@@ -373,6 +373,40 @@ def test_hand_entry_from_right_edge_emits_nothing():
     assert _feed(detector, samples) == []
 
 
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ((0.5, 0.84), (0.5, 0.66)),  # up, leaving the bottom border
+        ((0.5, 0.16), (0.5, 0.34)),  # down, leaving the top border
+        ((0.16, 0.5), (0.34, 0.5)),  # right, leaving the left border
+        ((0.84, 0.5), (0.66, 0.5)),  # left, leaving the right border
+    ],
+)
+def test_swipe_starting_at_the_border_it_leaves_is_rejected_as_entry(start, end):
+    detector = _detector()
+
+    assert _feed(detector, _trajectory(start, end, count=6)) == []
+    diagnostics = detector.last_diagnostics
+    assert diagnostics is not None
+    assert (diagnostics.rejected, diagnostics.label) == ("entry", None)
+
+
+def test_same_swipe_from_inside_the_frame_fires():
+    detector = _detector()
+
+    events = _feed(detector, _trajectory((0.5, 0.7), (0.5, 0.52), count=6))
+
+    assert [event.label for event in events] == ["swipe_up"]
+
+
+def test_edge_margin_can_be_disabled():
+    detector = _detector(edge_margin=0.0)
+
+    events = _feed(detector, _trajectory((0.5, 0.84), (0.5, 0.66), count=6))
+
+    assert [event.label for event in events] == ["swipe_up"]
+
+
 def test_swipe_immediately_after_hand_appears_is_ignored():
     detector = _detector()
     samples: list[PosedSample] = [

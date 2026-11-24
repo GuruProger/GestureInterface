@@ -49,11 +49,12 @@ from the palm trajectory (landmark 9) with these defaults:
 | `settle_epsilon` | `0.015` | movement below this counts as still |
 | `confirm_ms` | `250` | post-roll the hand must stay visible before a candidate is emitted |
 | `confirm_grace_ms` | `150` | extra wait allowed when the hand drops out during the post-roll |
+| `edge_margin` | `0.18` | border band a swipe may not start in and move away from |
 
 A swipe fires once when the net displacement exceeds `min_distance`, the path is at least
 `min_straightness` straight and the dominant axis is at least 1.5x the other axis; confidence
 is `min(1.0, distance / (2 * min_distance))`. The window usually crosses `min_distance` in the
-middle of the movement, so the event is emitted only after the post-roll below. Four guards
+middle of the movement, so the event is emitted only after the post-roll below. Five guards
 keep the detector from inventing swipes out of ordinary behaviour:
 
 - **Settled start** — a trajectory only begins after `settle_frames` nearly still updates, so
@@ -63,6 +64,11 @@ keep the detector from inventing swipes out of ordinary behaviour:
   time so a genuinely fast swipe is never capped by the frame rate.
 - **Pose gate** — a change of recognized static gesture (e.g. palm to `iloveyou`) moves the
   wrist; that clears the trajectory. Flicker to `unknown` does not.
+- **Entry clearance** — a swipe whose window starts within `edge_margin` of the border it is
+  moving away from is rejected as `entry`. While a hand is only partly inside the frame its
+  palm centre jumps as landmarks appear, so entering from the bottom looked like a straight,
+  fast upward swipe; the palm was at `y=0.84` when that false positive fired. Genuine
+  gestures in the recorded runs started at least 0.21 from any border.
 - **Post-roll** — a qualifying window is held for `confirm_ms` and emitted only if the palm is
   still visible. Removing the hand looks like a straight, fast, axis-aligned movement with
   normal speed, so no geometry threshold separates it from a deliberate swipe; the only
@@ -127,7 +133,8 @@ straight and fast, and it can start and end in the middle of the frame when the 
 below the visible area. `pose` is the raw static-gesture label seen in that frame, and `t` is
 the timestamp of the frame the window state was observed.
 
-Three transient states follow a candidate window: `rejected=postroll` while the hand is being
+Rejection reasons also include `rejected=entry` when the window started at the border it
+moves away from. For a candidate window, `rejected=postroll` while the hand is being
 watched for `confirm_ms`, `rejected=exit` when it vanished and the candidate was discarded, and
 `rejected=cooldown` for the 600 ms after a real fire (which also shows whether the palm stays
 in the frame). `swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the hand leaving and

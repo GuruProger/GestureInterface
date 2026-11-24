@@ -29,7 +29,7 @@ class SwipeDiagnostics:
     start: tuple[float, float]
     end: tuple[float, float]
     label: str | None  # emitted direction, or None when the window was rejected
-    # samples|span|distance|straightness|axis|cooldown|postroll|exit|None
+    # samples|span|distance|straightness|axis|entry|cooldown|postroll|exit|None
     rejected: str | None
     pose: str | None  # raw static-gesture label seen in this frame
     # Excluded from equality so a stable window is not reprinted every frame.
@@ -64,6 +64,7 @@ class SwipeDetector:
         settle_epsilon: float = 0.015,
         confirm_ms: int = 250,
         confirm_grace_ms: int = 150,
+        edge_margin: float = 0.18,
     ) -> None:
         self._min_distance = min_distance
         self._max_window_ms = max_window_ms
@@ -78,6 +79,7 @@ class SwipeDetector:
         self._settle_epsilon = settle_epsilon
         self._confirm_ms = confirm_ms
         self._confirm_grace_ms = confirm_grace_ms
+        self._edge_margin = edge_margin
         self._samples: list[Sample] = []
         self._anchor: Sample | None = None
         self._track_samples = 0
@@ -266,6 +268,12 @@ class SwipeDetector:
             label = self._direction_label(dx, dy)
             if label is None:
                 rejected = "axis"
+            elif self._starts_at_edge(label, first_x, first_y):
+                # A limb entering the frame drags the palm centre with it, and while it
+                # is only partly visible that centre is unstable: the motion away from
+                # the border then reads as a swipe. Real gestures start inside the frame.
+                label = None
+                rejected = "entry"
 
         snapshot = SwipeDiagnostics(
             samples=len(self._samples),
@@ -362,6 +370,19 @@ class SwipeDetector:
     def _clear_trajectory(self) -> None:
         self._samples.clear()
         self._buffer_pose = None
+
+    def _starts_at_edge(self, label: str, start_x: float, start_y: float) -> bool:
+        """Whether the window begins in the border band the motion is moving away from."""
+        margin = self._edge_margin
+        if margin <= 0.0:
+            return False
+        if label == "swipe_up":
+            return start_y > 1.0 - margin
+        if label == "swipe_down":
+            return start_y < margin
+        if label == "swipe_right":
+            return start_x < margin
+        return start_x > 1.0 - margin
 
     @staticmethod
     def _direction_label(dx: float, dy: float) -> str | None:
