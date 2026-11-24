@@ -47,11 +47,14 @@ from the palm trajectory (landmark 9) with these defaults:
 | `warmup_samples` | `4` | updates ignored at the start of a hand track |
 | `settle_frames` | `2` | nearly still updates required before a trajectory starts |
 | `settle_epsilon` | `0.015` | movement below this counts as still |
+| `confirm_ms` | `250` | post-roll the hand must stay visible before a candidate is emitted |
+| `confirm_grace_ms` | `150` | extra wait allowed when the hand drops out during the post-roll |
 
 A swipe fires once when the net displacement exceeds `min_distance`, the path is at least
 `min_straightness` straight and the dominant axis is at least 1.5x the other axis; confidence
-is `min(1.0, distance / (2 * min_distance))`. Three guards keep the detector from inventing
-swipes out of ordinary behaviour:
+is `min(1.0, distance / (2 * min_distance))`. The window usually crosses `min_distance` in the
+middle of the movement, so the event is emitted only after the post-roll below. Four guards
+keep the detector from inventing swipes out of ordinary behaviour:
 
 - **Settled start** — a trajectory only begins after `settle_frames` nearly still updates, so
   a hand rising into the frame is not read as a long, straight, fast swipe.
@@ -60,8 +63,17 @@ swipes out of ordinary behaviour:
   time so a genuinely fast swipe is never capped by the frame rate.
 - **Pose gate** — a change of recognized static gesture (e.g. palm to `iloveyou`) moves the
   wrist; that clears the trajectory. Flicker to `unknown` does not.
+- **Post-roll** — a qualifying window is held for `confirm_ms` and emitted only if the palm is
+  still visible. Removing the hand looks like a straight, fast, axis-aligned movement with
+  normal speed, so no geometry threshold separates it from a deliberate swipe; the only
+  reliable difference is that the hand then leaves the frame (measured: 52 ms after the
+  window completed). If the palm is gone at the end of the post-roll, the candidate is
+  discarded and nothing is emitted. A single dropped detection frame is tolerated for up to
+  `confirm_grace_ms`. The hand may keep moving during the post-roll — the window fires before
+  the swipe ends — and one swipe still produces at most one event.
 
 Losing the hand, a timestamp regression or a fired swipe's cooldown also clears the buffer.
+A discarded candidate does not arm the cooldown, so the next real swipe is not blocked.
 
 ## Events
 
@@ -70,7 +82,8 @@ Events are frozen dataclasses `{label, confidence, timestamp_ms, phase}` with th
 - `start` — a static label became stable (after the confirmation run).
 - `end` — the active static label was released (after the missing-frame run) or replaced by
   another confirmed label; in the latter case `end` and the new `start` arrive in one update.
-- `instant` — a swipe was detected (no start/end pair).
+- `instant` — a swipe was detected (no start/end pair); it is emitted after the post-roll
+  confirmation, so it trails the motion by `confirm_ms`.
 
 Repeated identical labels emit nothing, and no hand present for any length of time produces
 no `end` unless a `start` happened first.
@@ -107,15 +120,19 @@ swipe-debug: dir=swipe_right dx=+0.190 dy=-0.020 dist=0.190 path=0.220 straight=
 ```
 
 `dir` is the direction that fired (`none` for a rejected window), `speed`/`tail` are the net
-displacement per second over the whole window and over its last three samples (a hand
-entering or leaving the frame usually has a much higher `tail` than a deliberate swipe), and
-`start`/`end` are the normalized window endpoints — entry begins and exit ends near an image
-edge. `pose` is the raw static-gesture label seen in that frame, and `t` is the timestamp of
-the first frame the window state was observed. After a fire the window is reported with
-`rejected=cooldown` for the 600 ms cooldown, which shows whether the palm stays in frame;
-`swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the hand leaving and re-entering.
-Unchanged windows are not repeated, so one physical action produces one line per new frame of
-motion rather than a stale line every frame.
+displacement per second over the whole window and over its last three samples, and
+`start`/`end` are the normalized window endpoints. Note that speed, tail speed and the
+endpoints do not separate a deliberate swipe from a hand being removed: the exit motion is
+straight and fast, and it can start and end in the middle of the frame when the hand drops
+below the visible area. `pose` is the raw static-gesture label seen in that frame, and `t` is
+the timestamp of the frame the window state was observed.
+
+Three transient states follow a candidate window: `rejected=postroll` while the hand is being
+watched for `confirm_ms`, `rejected=exit` when it vanished and the candidate was discarded, and
+`rejected=cooldown` for the 600 ms after a real fire (which also shows whether the palm stays
+in the frame). `swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the hand leaving and
+re-entering. Unchanged windows are not repeated, so one physical action produces one line per
+new frame of motion rather than a stale line every frame.
 
 ## Camera
 

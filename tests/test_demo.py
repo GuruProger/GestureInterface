@@ -163,7 +163,8 @@ def test_pipeline_surfaces_engine_start_event():
 def test_pipeline_surfaces_swipe_from_landmark_9():
     # A deliberate swipe starts from a settled palm; without the still prefix the
     # settled-start gate correctly treats the motion as a hand entering the frame.
-    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7]
+    # The hand stays at the end of the swipe: post-roll confirmation needs it.
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7] + [0.7] * 15
     hands = [_hand_at(x) for x in positions]
     pipeline = GesturePipeline(_SequenceDetector(hands), swipes=SwipeDetector())
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -258,7 +259,8 @@ def test_run_swipe_debug_reports_hand_loss_and_return(monkeypatch, capsys):
 
 
 def test_run_swipe_debug_reports_direction_when_it_fires(monkeypatch, capsys):
-    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7]
+    # The hand stays at the end of the swipe: post-roll confirmation needs it.
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7] + [0.7] * 15
     hands = [_hand_at(x) for x in positions]
     source = _DummySource([np.zeros((480, 640, 3), dtype=np.uint8)] * len(hands))
     _fake_clock(monkeypatch, len(hands))
@@ -352,3 +354,22 @@ def test_main_closes_detector_when_camera_fails_to_open(monkeypatch, capsys):
     assert exit_info.value.code == 1
     assert detector.closed
     assert "camera 1" in capsys.readouterr().err
+
+
+def test_run_swipe_debug_rejects_a_hand_leaving_after_the_motion(monkeypatch, capsys):
+    """The remove-your-hand artifact: an exit motion must not be reported as a swipe."""
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7]
+    pattern = [[_hand_at(x)] for x in positions] + [[] for _ in range(20)]
+    _fake_clock(monkeypatch, len(pattern), step_ms=20)
+
+    run(
+        _DummySource([np.zeros((480, 640, 3), dtype=np.uint8)] * len(pattern)),
+        _PatternDetector(pattern),
+        display=False,
+        swipe_debug=True,
+    )
+
+    output = capsys.readouterr().out
+    assert "event: swipe" not in output
+    assert "rejected=postroll" in output
+    assert "rejected=exit" in output

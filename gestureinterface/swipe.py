@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from gestureinterface.events import GestureEvent
 
@@ -29,14 +29,25 @@ class SwipeDiagnostics:
     start: tuple[float, float]
     end: tuple[float, float]
     label: str | None  # emitted direction, or None when the window was rejected
-    rejected: str | None  # samples|span|distance|straightness|axis|cooldown|None
+    # samples|span|distance|straightness|axis|cooldown|postroll|exit|None
+    rejected: str | None
     pose: str | None  # raw static-gesture label seen in this frame
     # Excluded from equality so a stable window is not reprinted every frame.
     timestamp_ms: int = field(compare=False)
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingSwipe:
+    """Window that passed every gate and awaits its post-roll confirmation."""
+
+    label: str
+    confidence: float
+    qualified_ms: int
+    snapshot: SwipeDiagnostics
+
+
 class SwipeDetector:
-    """Emit one ``instant`` event when the palm moves far, straight and fast enough."""
+    """Emit one ``instant`` event once a swipe window is confirmed by the hand staying."""
 
     def __init__(
         self,
@@ -51,6 +62,8 @@ class SwipeDetector:
         warmup_samples: int = 4,
         settle_frames: int = 2,
         settle_epsilon: float = 0.015,
+        confirm_ms: int = 250,
+        confirm_grace_ms: int = 150,
     ) -> None:
         self._min_distance = min_distance
         self._max_window_ms = max_window_ms
@@ -63,6 +76,8 @@ class SwipeDetector:
         self._warmup_samples = warmup_samples
         self._settle_frames = settle_frames
         self._settle_epsilon = settle_epsilon
+        self._confirm_ms = confirm_ms
+        self._confirm_grace_ms = confirm_grace_ms
         self._samples: list[Sample] = []
         self._anchor: Sample | None = None
         self._track_samples = 0
@@ -73,6 +88,7 @@ class SwipeDetector:
         self._still_frames = 0
         self._last_point: tuple[float, float] | None = None
         self._hand_present = False
+        self._pending: _PendingSwipe | None = None
         self.last_diagnostics: SwipeDiagnostics | None = None
 
     @property
@@ -91,6 +107,7 @@ class SwipeDetector:
         self._still_frames = 0
         self._last_point = None
         self._hand_present = False
+        self._pending = None
         self.last_diagnostics = None
 
     def update(
@@ -108,20 +125,30 @@ class SwipeDetector:
             self._still_frames = 0
             self._last_point = None
             self._hand_present = False
-            # Do not keep reporting the last window: with no hand in frame the debug
-            # stream would otherwise repeat a stale "fired" line for seconds.
-            self.last_diagnostics = None
-            return None
+            if self._pending is None:
+                # Do not keep reporting the last window: with no hand in frame the
+                # debug stream would otherwise repeat a stale "fired" line for seconds.
+                self.last_diagnostics = None
+                return None
+            # A candidate may still confirm during the grace period after the hand
+            # disappears; otherwise it expires below.
+            return self._resolve_pending(None, timestamp_ms, pose)
 
         self._hand_present = True
 
         if self._last_timestamp_ms is not None and timestamp_ms < self._last_timestamp_ms:
+            self._pending = None
             self._clear_trajectory()
             self._track_samples = 0
             self._still_frames = 0
             self._last_point = None
             self.last_diagnostics = None
         self._last_timestamp_ms = timestamp_ms
+
+        if self._pending is not None:
+            # Confirmation runs before a new trajectory: samples gathered while the
+            # candidate is unresolved must not feed the next window.
+            return self._resolve_pending(palm, timestamp_ms, pose)
 
         if self._last_fire_ms is not None and timestamp_ms - self._last_fire_ms < self._cooldown_ms:
             self._clear_trajectory()
@@ -240,7 +267,7 @@ class SwipeDetector:
             if label is None:
                 rejected = "axis"
 
-        self.last_diagnostics = SwipeDiagnostics(
+        snapshot = SwipeDiagnostics(
             samples=len(self._samples),
             span_ms=span_ms,
             distance=distance,
@@ -257,13 +284,80 @@ class SwipeDetector:
             pose=pose,
             timestamp_ms=timestamp_ms,
         )
+        self.last_diagnostics = snapshot
         if label is None:
             return None
 
         self._clear_trajectory()
+        self._pending = _PendingSwipe(
+            label=label,
+            confidence=min(1.0, distance / (2 * self._min_distance)),
+            qualified_ms=timestamp_ms,
+            snapshot=snapshot,
+        )
+        # Resolves immediately when confirm_ms is zero, otherwise on a later frame.
+        return self._resolve_pending(palm, timestamp_ms, pose)
+
+    def _resolve_pending(
+        self,
+        palm: tuple[float, float] | None,
+        timestamp_ms: int,
+        pose: str | None,
+    ) -> GestureEvent | None:
+        """Emit a candidate only if the hand is still visible afterwards.
+
+        A hand that leaves the frame right after the motion is the classic
+        remove-your-hand artifact: its exit reads as a straight, fast swipe. Real
+        swipes keep the palm visible for a moment at the end of the movement, so a
+        short post-roll separates the two without geometry or speed thresholds. The
+        hand is allowed to keep moving during the post-roll: the window fires as soon
+        as the distance threshold is crossed, often well before the swipe ends.
+        """
+        pending = self._pending
+        if pending is None:
+            return None
+        elapsed = timestamp_ms - pending.qualified_ms
+        if elapsed < self._confirm_ms:
+            return self._wait_for_pending(pending, pose, timestamp_ms)
+        if palm is None:
+            if elapsed < self._confirm_ms + self._confirm_grace_ms:
+                # A single dropped frame must not lose a real swipe; wait it out.
+                return self._wait_for_pending(pending, pose, timestamp_ms)
+            return self._discard_pending(pending, pose, timestamp_ms)
+        self._pending = None
         self._last_fire_ms = timestamp_ms
-        confidence = min(1.0, distance / (2 * self._min_distance))
-        return GestureEvent(label, confidence, timestamp_ms, "instant")
+        self.last_diagnostics = pending.snapshot
+        return GestureEvent(pending.label, pending.confidence, pending.qualified_ms, "instant")
+
+    def _wait_for_pending(
+        self,
+        pending: _PendingSwipe,
+        pose: str | None,
+        timestamp_ms: int,
+    ) -> None:
+        self.last_diagnostics = replace(
+            pending.snapshot,
+            pose=pose,
+            rejected="postroll",
+            timestamp_ms=timestamp_ms,
+        )
+        return None
+
+    def _discard_pending(
+        self,
+        pending: _PendingSwipe,
+        pose: str | None,
+        timestamp_ms: int,
+    ) -> None:
+        self._pending = None
+        self.last_diagnostics = replace(
+            pending.snapshot,
+            label=None,
+            pose=pose,
+            rejected="exit",
+            timestamp_ms=timestamp_ms,
+        )
+        return None
 
     def _clear_trajectory(self) -> None:
         self._samples.clear()
