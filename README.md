@@ -157,16 +157,23 @@ Gesture mapping:
 
 | Gesture | Effect |
 | --- | --- |
-| `swipe_left` (instant) | next slide |
-| `swipe_right` (instant) | previous slide |
-| `fist` (start) | grab: lock navigation, orange border and slight zoom |
-| `palm` (start) | release the grab |
-| `fist` (end) | release the grab |
+| `swipe_left` (instant) | next slide (only while not zoomed) |
+| `swipe_right` (instant) | previous slide (only while not zoomed) |
+| `fist` (start) | magnify 2x: lock navigation, yellow border; the crop follows the palm |
+| `iloveyou` (start) | lock the magnified view in place (green border) |
+| `palm` (start) | reset: full slide, centered |
 
 Slides wrap around in both directions: next from the last slide returns to the first and
 previous from the first goes to the last. `swipe_up`, `swipe_down` and every other event are
-ignored. While grabbed, swipes do nothing and only `palm` (start) or `fist` (end) release the
-deck; the `GRABBED` badge and orange border show the locked state.
+ignored. A fist-held magnifier zooms 2x around the palm and follows it every frame; the
+yellow border and `ZOOM` badge show the moving state. The `iloveyou` sign freezes the
+crop at its current center, turns the border green and shows `LOCKED`; it survives the hand
+leaving the frame and `iloveyou` ending. While magnified or locked, swipes do nothing. A fist
+after a lock re-engages the moving magnifier (starting from the frozen center), and `palm`
+(start) is the explicit reset back to the full slide. When the engine reports `fist` (end),
+the moving magnifier stays on for a short grace period (500 ms), so an `iloveyou` (start)
+arriving in the same batch or a few frames later still locks the retained center; if no lock
+arrives, the zoom ends when the grace expires.
 
 Headless smoke test (no window):
 
@@ -177,8 +184,8 @@ uv run python -m gestureinterface.demo_app --no-display --max-frames 120
 It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display`, `--window-name` and
 `--swap-handedness` / `--no-swap-handedness` (enabled by default).
 Events are printed in the same `event: <label> (<phase>, <confidence>) t=<ms>` form as the
-diagnostic demo, followed by `demo: slide <n>/<count> grabbed=<true|false>` whenever the deck
-state changes.
+diagnostic demo, followed by `demo: slide <n>/<count> zoom=<off|magnify|locked>` whenever the
+deck state changes.
 
 ## Camera
 

@@ -71,10 +71,15 @@ def _hand(gesture: str = "unknown", score: float = 0.0) -> HandResult:
     )
 
 
-def _hand_at(x: float, y: float = 0.5) -> HandResult:
+def _hand_at(
+    x: float,
+    y: float = 0.5,
+    gesture: str = "unknown",
+    score: float = 0.0,
+) -> HandResult:
     landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
     landmarks[9] = Landmark(x, y, 0.0)
-    return HandResult(landmarks, "Right", 0, "unknown", 0.0)
+    return HandResult(landmarks, "Right", 0, gesture, score)
 
 
 def _fake_clock(monkeypatch: pytest.MonkeyPatch, count: int, step_ms: int = 33) -> None:
@@ -158,7 +163,7 @@ def test_run_passes_swap_flag_to_pipeline(monkeypatch):
     assert captured["swap_handedness"] is False
 
 
-def test_run_grab_then_release_leaves_deck_released(monkeypatch, capsys):
+def test_run_fist_then_palm_resets_zoom(monkeypatch, capsys):
     hands = [_hand("fist", 0.9)] * 5 + [_hand("palm", 0.9)] * 5
     frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
     deck = SlideDeck()
@@ -167,10 +172,78 @@ def test_run_grab_then_release_leaves_deck_released(monkeypatch, capsys):
     processed = run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
 
     assert processed == len(hands)
-    assert deck.grabbed is False
+    assert deck.mode == "off"
     output = capsys.readouterr().out
     assert "event: fist (start" in output
+    assert "event: palm (start" in output
     assert "demo: slide" in output
+    assert "zoom=" in output
+
+
+def test_run_fist_magnifies_and_follows_the_palm(monkeypatch, capsys):
+    positions = [0.2, 0.25, 0.3, 0.35, 0.4, 0.6, 0.7]
+    hands = [_hand_at(x, gesture="fist", score=0.9) for x in positions]
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "magnify"
+    assert deck.zoom_center[0] == pytest.approx(positions[-1])
+    assert deck.zoom_center[1] == pytest.approx(0.5)
+    assert "zoom=magnify" in capsys.readouterr().out
+
+
+def test_run_fist_to_iloveyou_locks_and_survives_hand_removal(monkeypatch, capsys):
+    hands = [_hand("fist", 0.9)] * 5 + [_hand("iloveyou", 0.9)] * 6
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * (len(hands) + 6)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(frames))
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "locked"
+    output = capsys.readouterr().out
+    assert "zoom=locked" in output
+    assert "event: iloveyou (end" in output
+
+
+def test_run_fist_gap_then_iloveyou_still_locks(monkeypatch, capsys):
+    hands = [_hand("fist", 0.9)] * 5 + [_hand("unknown", 0.0)] * 5 + [_hand("iloveyou", 0.9)] * 6
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands), step_ms=33)
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "locked"
+    assert "zoom=locked" in capsys.readouterr().out
+
+
+def test_run_fist_long_gap_expires_grace_before_iloveyou(monkeypatch, capsys):
+    hands = [_hand("fist", 0.9)] * 5 + [_hand("unknown", 0.0)] * 6 + [_hand("iloveyou", 0.9)] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands), step_ms=100)
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "off"
+    assert "zoom=locked" not in capsys.readouterr().out
+
+
+def test_run_palm_resets_a_locked_zoom(monkeypatch, capsys):
+    hands = [_hand("fist", 0.9)] * 5 + [_hand("iloveyou", 0.9)] * 6 + [_hand("palm", 0.9)] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "off"
+    assert deck.zoom_center == (0.5, 0.5)
+    assert "zoom=off" in capsys.readouterr().out
 
 
 def test_run_swipe_right_wraps_to_previous_slide(monkeypatch, capsys):
@@ -201,6 +274,7 @@ def test_main_reports_camera_and_runs_headless(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "camera: index=0 backend=V4L2 640x480@30" in output
     assert "slides; swipe left/right to navigate" in output
+    assert "fist=zoom, iloveyou=lock, palm=reset" in output
     assert "Processed 0 frames" in output
 
 

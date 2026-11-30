@@ -18,6 +18,7 @@ from gestureinterface.pipeline import GesturePipeline
 from gestureinterface.slides import SlideDeck
 
 WINDOW_NAME = "GestureInterface Demo"
+_PALM_LANDMARK = 9
 
 
 def compose_view(video: np.ndarray, panel: np.ndarray) -> np.ndarray:
@@ -63,12 +64,17 @@ def run(
                     f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
                     f"t={event.timestamp_ms}"
                 )
-                changed = deck.handle_event(event)
-                if changed:
-                    print(
-                        f"demo: slide {deck.index + 1}/{deck.count} "
-                        f"grabbed={str(deck.grabbed).lower()}"
-                    )
+            changed = deck.handle_events(events)
+            if deck.tick(now_ms):
+                changed = True
+            if changed:
+                print(f"demo: slide {deck.index + 1}/{deck.count} zoom={deck.mode}")
+
+            if deck.mode == "magnify" and pipeline.last_hands:
+                hand = pipeline.last_hands[0]
+                if len(hand.landmarks) > _PALM_LANDMARK:
+                    palm = hand.landmarks[_PALM_LANDMARK]
+                    deck.update_pointer(palm.x, palm.y)
 
             panel = deck.render(annotated.shape[1], annotated.shape[0])
             view = compose_view(annotated, panel)
@@ -151,7 +157,10 @@ def main(argv: list[str] | None = None) -> None:
     assert detector is not None  # the except branch exits on failure
 
     deck = SlideDeck()
-    print(f"demo: {deck.count} slides; swipe left/right to navigate, fist=grab, palm=release")
+    print(
+        f"demo: {deck.count} slides; swipe left/right to navigate, "
+        "fist=zoom, iloveyou=lock, palm=reset"
+    )
 
     processed = run(
         source,

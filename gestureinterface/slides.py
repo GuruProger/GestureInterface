@@ -14,11 +14,15 @@ _BACKGROUND = (32, 32, 32)  # BGR dark grey
 _TITLE_COLOR = (245, 245, 245)
 _TEXT_COLOR = (210, 210, 210)
 _MUTED_COLOR = (150, 150, 150)
-_GRAB_COLOR = (0, 165, 255)  # BGR orange
-_GRAB_ZOOM = 1.08
+_MODE_COLORS = {
+    "magnify": (0, 255, 255),  # BGR yellow
+    "locked": (0, 255, 0),  # BGR green
+}
+_MODE_BADGES = {"magnify": "ZOOM", "locked": "LOCKED"}
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _BULLET = "- "
-_FOOTER_HINT = "swipe L/R  fist grab  palm release"
+_FOOTER_HINT = "swipe L/R  fist=zoom  iloveyou=lock  palm=reset"
+_FIST_TO_ILOVEYOU_GRACE_MS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,15 +60,15 @@ DEFAULT_SLIDES: tuple[Slide, ...] = (
         (
             "swipe left: next slide",
             "swipe right: previous slide",
-            "fist grabs, palm releases",
+            "fist zooms, iloveyou locks, palm resets",
         ),
     ),
     Slide(
-        "Grab mode",
+        "Magnifier mode",
         (
-            "A fist locks navigation",
-            "Orange border marks the grab",
-            "Palm or fist end releases",
+            "A fist zooms 2x and follows the palm",
+            "iloveyou freezes the view in place",
+            "Palm resets to the full slide",
         ),
     ),
     Slide(
@@ -75,15 +79,18 @@ DEFAULT_SLIDES: tuple[Slide, ...] = (
 
 
 class SlideDeck:
-    """Ordered slides with swipe navigation and a grab lock."""
+    """Ordered slides with swipe navigation and a fist-driven magnifier."""
 
-    def __init__(self, slides: Sequence[Slide] | None = None) -> None:
+    def __init__(self, slides: Sequence[Slide] | None = None, zoom_factor: float = 2.0) -> None:
         selected = DEFAULT_SLIDES if slides is None else tuple(slides)
         if not selected:
             raise ValueError("SlideDeck requires at least one slide")
         self._slides = selected
         self._index = 0
-        self._grabbed = False
+        self._mode = "off"
+        self._zoom_center = (0.5, 0.5)
+        self._zoom_factor = max(1.0, float(zoom_factor))
+        self._grace_deadline_ms: int | None = None
 
     @property
     def index(self) -> int:
@@ -94,41 +101,102 @@ class SlideDeck:
         return len(self._slides)
 
     @property
-    def grabbed(self) -> bool:
-        return self._grabbed
+    def mode(self) -> str:
+        """Current mode: ``off``, ``magnify`` or ``locked``."""
+        return self._mode
+
+    @property
+    def locked(self) -> bool:
+        return self._mode == "locked"
+
+    @property
+    def magnifying(self) -> bool:
+        return self._mode == "magnify"
+
+    @property
+    def zoomed(self) -> bool:
+        return self._mode != "off"
+
+    @property
+    def zoom_center(self) -> tuple[float, float]:
+        return self._zoom_center
+
+    @property
+    def zoom_factor(self) -> float:
+        return self._zoom_factor
 
     @property
     def current(self) -> Slide:
         return self._slides[self._index]
 
     def next(self) -> bool:
-        """Advance one slide (wrapping); returns False while grabbed."""
-        if self._grabbed:
+        """Advance one slide (wrapping); returns False while zoomed."""
+        if self._mode != "off":
             return False
         return self._move(1)
 
     def previous(self) -> bool:
-        """Go back one slide (wrapping); returns False while grabbed."""
-        if self._grabbed:
+        """Go back one slide (wrapping); returns False while zoomed."""
+        if self._mode != "off":
             return False
         return self._move(-1)
 
-    def grab(self) -> bool:
-        """Lock navigation; True only on the transition into the grabbed state."""
-        if self._grabbed:
+    def magnify(self) -> bool:
+        """Enter the moving magnifier; True only on a real mode change."""
+        self._grace_deadline_ms = None
+        if self._mode == "magnify":
             return False
-        self._grabbed = True
+        self._mode = "magnify"
         return True
 
-    def release(self) -> bool:
-        """Unlock navigation; True only on the transition out of the grabbed state."""
-        if not self._grabbed:
+    def lock(self) -> bool:
+        """Freeze the magnifier at its current center; only from ``magnify``."""
+        if self._mode != "magnify":
             return False
-        self._grabbed = False
+        self._mode = "locked"
+        self._grace_deadline_ms = None
         return True
+
+    def reset(self) -> bool:
+        """Return to the full slide and center the next magnifier."""
+        self._grace_deadline_ms = None
+        if self._mode == "off":
+            return False
+        self._mode = "off"
+        self._zoom_center = (0.5, 0.5)
+        return True
+
+    def end_magnify(self) -> bool:
+        """Leave the moving magnifier immediately without centering it."""
+        if self._mode != "magnify":
+            return False
+        self._mode = "off"
+        self._grace_deadline_ms = None
+        return True
+
+    def tick(self, now_ms: int) -> bool:
+        """Expire a pending fist-to-iloveyou grace period; True on a mode change."""
+        if self._mode == "magnify":
+            if self._grace_deadline_ms is not None and now_ms >= self._grace_deadline_ms:
+                self._mode = "off"
+                self._grace_deadline_ms = None
+                return True
+            return False
+        # Off or locked: a leftover deadline from a previous magnifier is stale.
+        self._grace_deadline_ms = None
+        return False
+
+    def update_pointer(self, x: float, y: float) -> None:
+        """Move the magnifier center while ``magnify``; clamped to [0, 1]."""
+        if self._mode != "magnify":
+            return
+        self._zoom_center = (
+            min(max(float(x), 0.0), 1.0),
+            min(max(float(y), 0.0), 1.0),
+        )
 
     def handle_event(self, event: GestureEvent) -> bool:
-        """Apply one gesture event; True iff the deck's index or grab state changed."""
+        """Apply one gesture event; True iff the deck's mode or index changed."""
         if event.phase == "instant":
             if event.label == "swipe_left":
                 return self.next()
@@ -137,26 +205,50 @@ class SlideDeck:
             return False
         if event.phase == "start":
             if event.label == "fist":
-                return self.grab()
+                return self.magnify()
+            if event.label == "iloveyou":
+                return self.lock()
             if event.label == "palm":
-                return self.release()
+                return self.reset()
             return False
         if event.phase == "end" and event.label == "fist":
-            return self.release()
+            if self._mode == "magnify":
+                self._begin_magnify_grace(event.timestamp_ms)
+            return False
         return False
+
+    def handle_events(self, events: Sequence[GestureEvent]) -> bool:
+        """Apply a batch in order; True iff any mode or index changed.
+
+        A ``fist (end)`` no longer ends the magnifier directly: while magnifying it
+        starts a short grace period, so an ``iloveyou (start)`` arriving in the same
+        batch or a few frames later still locks the retained center. If no lock
+        arrives, :meth:`tick` ends the magnifier when the grace expires.
+        """
+        changed = False
+        for event in events:
+            if self.handle_event(event):
+                changed = True
+        return changed
 
     def render(self, width: int = 640, height: int = 480) -> np.ndarray:
         """Return a new BGR canvas showing the current slide (state is untouched)."""
         width = max(1, int(width))
         height = max(1, int(height))
         canvas = _render_content(self.current, width, height)
-        if self._grabbed and width >= 50 and height >= 50:
-            canvas = _zoom_center(canvas, _GRAB_ZOOM)
+        if self._mode != "off" and width >= 50 and height >= 50:
+            canvas = _crop_zoom(canvas, self._zoom_center, self._zoom_factor)
         _draw_footer(canvas, self._index + 1, self.count)
-        if self._grabbed:
-            _draw_badge(canvas)
-            _draw_border(canvas)
+        if self._mode != "off":
+            _draw_badge(canvas, self._mode)
+            _draw_border(canvas, self._mode)
         return canvas
+
+    def _begin_magnify_grace(self, timestamp_ms: int) -> None:
+        """Hold the moving magnifier open for a possible fist-to-iloveyou handoff."""
+        if self._mode != "magnify":
+            return
+        self._grace_deadline_ms = int(timestamp_ms) + _FIST_TO_ILOVEYOU_GRACE_MS
 
     def _move(self, step: int) -> bool:
         target = (self._index + step) % self.count
@@ -286,42 +378,53 @@ def _draw_footer(canvas: np.ndarray, index: int, count: int) -> None:
         )
 
 
-def _zoom_center(image: np.ndarray, zoom: float) -> np.ndarray:
+def _crop_zoom(image: np.ndarray, center: tuple[float, float], zoom: float) -> np.ndarray:
+    """Crop around a normalized center and resize back to the original canvas size."""
     height, width = image.shape[:2]
-    new_width = max(1, int(round(width * zoom)))
-    new_height = max(1, int(round(height * zoom)))
-    scaled = cv2.resize(image, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
-    x = (new_width - width) // 2
-    y = (new_height - height) // 2
-    return scaled[y : y + height, x : x + width].copy()
+    zoom = max(1.0, float(zoom))
+    crop_width = max(1, min(width, int(round(width / zoom))))
+    crop_height = max(1, min(height, int(round(height / zoom))))
+
+    center_x = min(max(float(center[0]), 0.0), 1.0) * width
+    center_y = min(max(float(center[1]), 0.0), 1.0) * height
+    x = int(round(center_x - crop_width / 2.0))
+    y = int(round(center_y - crop_height / 2.0))
+    x = min(max(x, 0), width - crop_width)
+    y = min(max(y, 0), height - crop_height)
+
+    cropped = image[y : y + crop_height, x : x + crop_width]
+    return cv2.resize(cropped, (width, height), interpolation=cv2.INTER_LINEAR)
 
 
-def _draw_border(canvas: np.ndarray) -> None:
+def _draw_border(canvas: np.ndarray, mode: str) -> None:
     height, width = canvas.shape[:2]
     if width < 2 or height < 2:
         return
     thickness = max(2, min(width, height) // 60)
-    cv2.rectangle(canvas, (0, 0), (width - 1, height - 1), _GRAB_COLOR, thickness)
+    cv2.rectangle(canvas, (0, 0), (width - 1, height - 1), _MODE_COLORS[mode], thickness)
 
 
-def _draw_badge(canvas: np.ndarray) -> None:
+def _draw_badge(canvas: np.ndarray, mode: str) -> None:
     height, width = canvas.shape[:2]
     if width < 40 or height < 20:
         return
+    color = _MODE_COLORS[mode]
     scale = max(0.4, min(width / 640.0, height / 480.0) * 0.7)
     thickness = max(1, int(round(scale * 1.5)))
-    text = "GRABBED"
+    text = _MODE_BADGES[mode]
     (text_width, text_height), _ = cv2.getTextSize(text, _FONT, scale, thickness)
     pad = max(4, int(round(8 * scale)))
     x0 = width - text_width - 3 * pad
-    y0 = pad
-    if x0 < pad or y0 + text_height + 2 * pad >= height:
+    # Sit above the footer so the badge does not cover the magnified title.
+    footer_clearance = max(30, int(round(48 * scale)))
+    y0 = height - (text_height + 2 * pad) - footer_clearance
+    if x0 < pad or y0 < pad or y0 + text_height + 2 * pad >= height:
         return
     cv2.rectangle(
         canvas,
         (x0, y0),
         (x0 + text_width + 2 * pad, y0 + text_height + 2 * pad),
-        _GRAB_COLOR,
+        color,
         -1,
     )
     cv2.putText(
@@ -330,7 +433,7 @@ def _draw_badge(canvas: np.ndarray) -> None:
         (x0 + pad, y0 + pad + text_height),
         _FONT,
         scale,
-        (255, 255, 255),
+        (0, 0, 0),
         thickness,
         cv2.LINE_AA,
     )
