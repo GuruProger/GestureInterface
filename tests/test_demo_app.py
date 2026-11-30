@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -261,6 +263,43 @@ def test_run_swipe_right_wraps_to_previous_slide(monkeypatch, capsys):
     # swipe_right is "previous", so from the first slide it wraps to the last one.
     assert deck.index == deck.count - 1
     assert "event: swipe_right" in capsys.readouterr().out
+
+
+def test_run_writes_events_jsonl(tmp_path):
+    hands = [_hand("fist", 0.9)] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    source = _DummySource(frames)
+    detector = _SequenceDetector(hands)
+    events_out = tmp_path / "events.jsonl"
+
+    run(source, detector, display=False, events_out=events_out, session_id="session-1")
+
+    rows = [json.loads(line) for line in events_out.read_text(encoding="utf-8").splitlines()]
+    fist_rows = [row for row in rows if row["label"] == "fist" and row["phase"] == "start"]
+    assert fist_rows
+    assert fist_rows[0]["session_id"] == "session-1"
+    assert source.closed
+    assert detector.closed
+
+
+def test_main_passes_events_out_and_session_id(monkeypatch, tmp_path):
+    import gestureinterface.demo_app as demo_app_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_app_module, "run", fake_run)
+
+    events_out = tmp_path / "e.jsonl"
+    demo_app_module.main(["--no-display", "--events-out", str(events_out), "--session-id", "s1"])
+
+    assert captured["events_out"] == events_out
+    assert captured["session_id"] == "s1"
 
 
 def test_main_reports_camera_and_runs_headless(monkeypatch, capsys):

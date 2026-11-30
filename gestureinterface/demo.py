@@ -15,6 +15,7 @@ from gestureinterface.detector import HandDetector, MPGestureDetector
 from gestureinterface.frame_source import CameraSource, FrameSource
 from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH
 from gestureinterface.pipeline import GesturePipeline
+from gestureinterface.recording import EventRecorder
 from gestureinterface.swipe import SwipeDetector, SwipeDiagnostics
 
 
@@ -77,6 +78,8 @@ def run(
     swipes: SwipeDetector | None = None,
     swipe_debug: bool = False,
     swap_handedness: bool = True,
+    events_out: Path | None = None,
+    session_id: str | None = None,
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     frame_rate = FrameRate()
@@ -84,8 +87,13 @@ def run(
     pipeline = GesturePipeline(detector, swipes=swipes, swap_handedness=swap_handedness)
     last_diagnostics: SwipeDiagnostics | None = None
     last_present: bool | None = None
+    recorder: EventRecorder | None = None
 
     try:
+        if events_out is not None:
+            recorder = EventRecorder(events_out, session_id=session_id)
+            print(f"events: writing to {recorder.path} session={recorder.session_id}")
+
         while max_frames is None or processed < max_frames:
             frame = source.read()
             if frame is None:
@@ -103,6 +111,8 @@ def run(
                     f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
                     f"t={event.timestamp_ms}"
                 )
+                if recorder is not None:
+                    recorder.write(event)
 
             if swipe_debug:
                 present = pipeline.swipes.hand_present
@@ -123,6 +133,8 @@ def run(
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                     break
     finally:
+        if recorder is not None:
+            recorder.close()
         source.close()
         detector.close()
         if display:
@@ -174,6 +186,17 @@ def main(argv: list[str] | None = None) -> None:
             "(default: enabled)"
         ),
     )
+    parser.add_argument(
+        "--events-out",
+        type=Path,
+        default=None,
+        help="Write gesture events as JSONL to this file",
+    )
+    parser.add_argument(
+        "--session-id",
+        default=None,
+        help="Session id for --events-out (default: generated)",
+    )
     args = parser.parse_args(argv)
 
     detector: MPGestureDetector | None = None
@@ -216,5 +239,7 @@ def main(argv: list[str] | None = None) -> None:
         swipes=swipes,
         swipe_debug=args.swipe_debug,
         swap_handedness=args.swap_handedness,
+        events_out=args.events_out,
+        session_id=args.session_id,
     )
     print(f"Processed {processed} frames")

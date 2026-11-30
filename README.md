@@ -115,8 +115,14 @@ uv run python -m gestureinterface --no-display --max-frames 120
 ```
 
 The CLI accepts `--camera-index`, `--model`, `--max-frames` and `--no-display`, plus the
-swipe tuning flags `--swipe-min-distance` and `--swipe-debug`, and `--swap-handedness` /
-`--no-swap-handedness` (enabled by default; see the selfie-view note above).
+swipe tuning flags `--swipe-min-distance` and `--swipe-debug`, `--swap-handedness` /
+`--no-swap-handedness` (enabled by default; see the selfie-view note above), and
+`--events-out` / `--session-id` to record events.
+
+Passing `--events-out events.jsonl` writes one compact JSON object per event with the keys
+`session_id`, `label`, `phase`, `confidence` and `timestamp_ms`; the generated id (or the
+`--session-id` value) is repeated on every row. The file can be scored directly with
+`uv run python scripts/evaluate_events.py --events events.jsonl ...`.
 Every event is printed to stdout as `event: <label> (<phase>, <confidence>) t=<ms>` whether
 or not the window is shown; a headless run also ends with the frame/FPS summary. With
 `--swipe-debug` each new swipe window prints one line:
@@ -181,8 +187,9 @@ Headless smoke test (no window):
 uv run python -m gestureinterface.demo_app --no-display --max-frames 120
 ```
 
-It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display`, `--window-name` and
-`--swap-handedness` / `--no-swap-handedness` (enabled by default).
+It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display`, `--window-name`,
+`--swap-handedness` / `--no-swap-handedness` (enabled by default), and the same
+`--events-out` / `--session-id` JSONL recording flags as the diagnostic demo.
 Events are printed in the same `event: <label> (<phase>, <confidence>) t=<ms>` form as the
 diagnostic demo, followed by `demo: slide <n>/<count> zoom=<off|magnify|locked>` whenever the
 deck state changes.
@@ -256,6 +263,7 @@ uv run ruff format --check .
 - `gestureinterface/frame_source.py` — `CameraSource`, `StaticImageSource`
 - `gestureinterface/detector.py` — `MPGestureDetector` (MediaPipe Tasks, VIDEO mode)
 - `gestureinterface/events.py` — `GestureEvent` dataclass
+- `gestureinterface/recording.py` — JSONL event recorder with a session id
 - `gestureinterface/gesture_engine.py` — static-label confirmation, hysteresis and `start`/`end`
 - `gestureinterface/swipe.py` — rule-based swipe events
 - `gestureinterface/pipeline.py` — mirroring, detection, event generation and overlay wiring

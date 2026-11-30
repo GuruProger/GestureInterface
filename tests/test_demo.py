@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -294,6 +296,25 @@ def test_run_headless_prints_events(capsys):
     assert "event: fist (start, 0.90)" in output
 
 
+def test_run_writes_events_jsonl(tmp_path):
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 5
+    source = StaticImageSource(frames)
+    detector = _DummyDetector([_hand("fist", 0.9)])
+    events_out = tmp_path / "events.jsonl"
+
+    run(source, detector, display=False, events_out=events_out, session_id="session-1")
+
+    rows = [json.loads(line) for line in events_out.read_text(encoding="utf-8").splitlines()]
+    fist_rows = [row for row in rows if row["label"] == "fist" and row["phase"] == "start"]
+    assert fist_rows
+    row = fist_rows[0]
+    assert row["session_id"] == "session-1"
+    assert row["confidence"] == pytest.approx(0.9)
+    assert isinstance(row["timestamp_ms"], int)
+    assert source._frames == []
+    assert detector.closed
+
+
 def test_run_swipe_debug_prints_diagnostics_headless(capsys):
     frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 6
     detector = _DummyDetector([_hand()])
@@ -432,6 +453,26 @@ def test_main_passes_swap_handedness_false_when_disabled(monkeypatch):
     demo_module.main(["--no-display", "--no-swap-handedness"])
 
     assert captured["swap_handedness"] is False
+
+
+def test_main_passes_events_out_and_session_id(monkeypatch, tmp_path):
+    import gestureinterface.demo as demo_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_module, "run", fake_run)
+
+    events_out = tmp_path / "e.jsonl"
+    demo_module.main(["--no-display", "--events-out", str(events_out), "--session-id", "s1"])
+
+    assert captured["events_out"] == events_out
+    assert captured["session_id"] == "s1"
 
 
 def test_main_closes_detector_when_camera_fails_to_open(monkeypatch, capsys):

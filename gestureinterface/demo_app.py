@@ -15,6 +15,7 @@ from gestureinterface.detector import HandDetector, MPGestureDetector
 from gestureinterface.frame_source import CameraSource, FrameSource
 from gestureinterface.model_download import DEFAULT_GESTURE_MODEL_PATH
 from gestureinterface.pipeline import GesturePipeline
+from gestureinterface.recording import EventRecorder
 from gestureinterface.slides import SlideDeck
 
 WINDOW_NAME = "GestureInterface Demo"
@@ -41,14 +42,21 @@ def run(
     *,
     deck: SlideDeck | None = None,
     swap_handedness: bool = True,
+    events_out: Path | None = None,
+    session_id: str | None = None,
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     deck = deck if deck is not None else SlideDeck()
     frame_rate = FrameRate()
     processed = 0
     pipeline = GesturePipeline(detector, swap_handedness=swap_handedness)
+    recorder: EventRecorder | None = None
 
     try:
+        if events_out is not None:
+            recorder = EventRecorder(events_out, session_id=session_id)
+            print(f"events: writing to {recorder.path} session={recorder.session_id}")
+
         while max_frames is None or processed < max_frames:
             frame = source.read()
             if frame is None:
@@ -64,6 +72,8 @@ def run(
                     f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
                     f"t={event.timestamp_ms}"
                 )
+                if recorder is not None:
+                    recorder.write(event)
             changed = deck.handle_events(events)
             if deck.tick(now_ms):
                 changed = True
@@ -83,6 +93,8 @@ def run(
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                     break
     finally:
+        if recorder is not None:
+            recorder.close()
         source.close()
         detector.close()
         if display:
@@ -128,6 +140,17 @@ def main(argv: list[str] | None = None) -> None:
             "(default: enabled)"
         ),
     )
+    parser.add_argument(
+        "--events-out",
+        type=Path,
+        default=None,
+        help="Write gesture events as JSONL to this file",
+    )
+    parser.add_argument(
+        "--session-id",
+        default=None,
+        help="Session id for --events-out (default: generated)",
+    )
     args = parser.parse_args(argv)
 
     detector: MPGestureDetector | None = None
@@ -170,6 +193,8 @@ def main(argv: list[str] | None = None) -> None:
         window_name=args.window_name,
         deck=deck,
         swap_handedness=args.swap_handedness,
+        events_out=args.events_out,
+        session_id=args.session_id,
     )
     print(f"Processed {processed} frames")
 
