@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 
@@ -10,6 +12,8 @@ from gestureinterface.events import GestureEvent
 from gestureinterface.gesture_engine import GestureEngine
 from gestureinterface.overlay import draw_overlay
 from gestureinterface.swipe import SwipeDetector
+from gestureinterface.types import HandResult
+from gestureinterface.types import swap_handedness as flip_handedness
 
 _PALM_LANDMARK = 9
 
@@ -22,11 +26,14 @@ class GesturePipeline:
         detector: HandDetector,
         engine: GestureEngine | None = None,
         swipes: SwipeDetector | None = None,
+        swap_handedness: bool = True,
     ) -> None:
         self.detector = detector
         self.engine = engine if engine is not None else GestureEngine()
         self.swipes = swipes if swipes is not None else SwipeDetector()
+        self.swap_handedness = swap_handedness
         self.last_event: GestureEvent | None = None
+        self.last_hands: list[HandResult] = []
 
     def process(
         self, image: np.ndarray, timestamp_ms: int, fps: float | None = None
@@ -34,6 +41,9 @@ class GesturePipeline:
         """Process one BGR frame, returning the annotated frame and emitted events."""
         image = cv2.flip(image, 1)
         hands = self.detector.detect(image)
+        if self.swap_handedness:
+            hands = [replace(hand, handedness=flip_handedness(hand.handedness)) for hand in hands]
+        self.last_hands = hands
         hand = hands[0] if hands else None
 
         events = self.engine.update(hand, timestamp_ms)

@@ -76,11 +76,12 @@ def run(
     *,
     swipes: SwipeDetector | None = None,
     swipe_debug: bool = False,
+    swap_handedness: bool = True,
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     frame_rate = FrameRate()
     processed = 0
-    pipeline = GesturePipeline(detector, swipes=swipes)
+    pipeline = GesturePipeline(detector, swipes=swipes, swap_handedness=swap_handedness)
     last_diagnostics: SwipeDiagnostics | None = None
     last_present: bool | None = None
 
@@ -164,6 +165,15 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Print per-frame swipe diagnostics",
     )
+    parser.add_argument(
+        "--swap-handedness",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Swap MediaPipe Left/Right handedness to compensate for the selfie mirror "
+            "(default: enabled)"
+        ),
+    )
     args = parser.parse_args(argv)
 
     detector: MPGestureDetector | None = None
@@ -205,5 +215,6 @@ def main(argv: list[str] | None = None) -> None:
         max_frames=args.max_frames,
         swipes=swipes,
         swipe_debug=args.swipe_debug,
+        swap_handedness=args.swap_handedness,
     )
     print(f"Processed {processed} frames")

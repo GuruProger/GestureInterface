@@ -8,10 +8,9 @@ overlay drawing. Frames never leave the process — there is no network transpor
 
 The window is a **selfie view**: frames are mirrored horizontally before detection and
 display. The mirroring decision is made once, in `GesturePipeline.process`; nothing else
-flips the frame. MediaPipe's documentation is contradictory about whether mirrored input
-already matches the subject's handedness or must be inverted, so the code does **not** flip
-the reported `Left`/`Right` label. This assumption is pending the physical mirroring test
-(plan Task 0, Step 2); if that test shows inverted labels, swap them in one place.
+flips the frame. The physical mirroring test confirmed that the mirror inverts MediaPipe's
+handedness, so `GesturePipeline` swaps `Left` and `Right` after detection by default. Pass
+`--no-swap-handedness` to either demo to disable the swap.
 
 ## Gestures and labels
 
@@ -115,8 +114,9 @@ Headless smoke test (no window):
 uv run python -m gestureinterface --no-display --max-frames 120
 ```
 
-The CLI is unchanged from Stage 1: `--camera-index`, `--model`, `--max-frames` and
-`--no-display`, plus the swipe tuning flags `--swipe-min-distance` and `--swipe-debug`.
+The CLI accepts `--camera-index`, `--model`, `--max-frames` and `--no-display`, plus the
+swipe tuning flags `--swipe-min-distance` and `--swipe-debug`, and `--swap-handedness` /
+`--no-swap-handedness` (enabled by default; see the selfie-view note above).
 Every event is printed to stdout as `event: <label> (<phase>, <confidence>) t=<ms>` whether
 or not the window is shown; a headless run also ends with the frame/FPS summary. With
 `--swipe-debug` each new swipe window prints one line:
@@ -174,7 +174,8 @@ Headless smoke test (no window):
 uv run python -m gestureinterface.demo_app --no-display --max-frames 120
 ```
 
-It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display` and `--window-name`.
+It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display`, `--window-name` and
+`--swap-handedness` / `--no-swap-handedness` (enabled by default).
 Events are printed in the same `event: <label> (<phase>, <confidence>) t=<ms>` form as the
 diagnostic demo, followed by `demo: slide <n>/<count> grabbed=<true|false>` whenever the deck
 state changes.

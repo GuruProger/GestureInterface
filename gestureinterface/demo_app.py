@@ -39,12 +39,13 @@ def run(
     window_name: str = WINDOW_NAME,
     *,
     deck: SlideDeck | None = None,
+    swap_handedness: bool = True,
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     deck = deck if deck is not None else SlideDeck()
     frame_rate = FrameRate()
     processed = 0
-    pipeline = GesturePipeline(detector)
+    pipeline = GesturePipeline(detector, swap_handedness=swap_handedness)
 
     try:
         while max_frames is None or processed < max_frames:
@@ -112,6 +113,15 @@ def main(argv: list[str] | None = None) -> None:
         default=WINDOW_NAME,
         help="OpenCV window title",
     )
+    parser.add_argument(
+        "--swap-handedness",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Swap MediaPipe Left/Right handedness to compensate for the selfie mirror "
+            "(default: enabled)"
+        ),
+    )
     args = parser.parse_args(argv)
 
     detector: MPGestureDetector | None = None
@@ -150,6 +160,7 @@ def main(argv: list[str] | None = None) -> None:
         max_frames=args.max_frames,
         window_name=args.window_name,
         deck=deck,
+        swap_handedness=args.swap_handedness,
     )
     print(f"Processed {processed} frames")
 

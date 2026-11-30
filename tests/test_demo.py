@@ -146,6 +146,51 @@ def test_pipeline_handles_1x1_frame():
     assert events == []
 
 
+def test_pipeline_swaps_handedness_by_default():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    hand = _hand()  # MediaPipe reported "Right" for the mirrored image.
+    pipeline = GesturePipeline(_DummyDetector([hand]))
+
+    pipeline.process(frame, timestamp_ms=0)
+
+    assert pipeline.last_hands[0].handedness == "Left"
+
+
+def test_pipeline_does_not_mutate_detector_hands():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    hand = _hand()
+    pipeline = GesturePipeline(_DummyDetector([hand]))
+
+    pipeline.process(frame, timestamp_ms=0)
+
+    assert hand.handedness == "Right"
+
+
+def test_pipeline_can_disable_handedness_swap():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    hand = _hand()
+    pipeline = GesturePipeline(_DummyDetector([hand]), swap_handedness=False)
+
+    pipeline.process(frame, timestamp_ms=0)
+
+    assert pipeline.last_hands[0].handedness == "Right"
+
+
+def test_pipeline_does_not_toggle_handedness_across_frames():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    hand = _hand()
+    detector = _DummyDetector([hand])  # same HandResult reused every frame
+    pipeline = GesturePipeline(detector)
+
+    pipeline.process(frame, timestamp_ms=0)
+    first = pipeline.last_hands[0].handedness
+    pipeline.process(frame, timestamp_ms=1)
+    second = pipeline.last_hands[0].handedness
+
+    assert first == "Left"
+    assert second == "Left"
+
+
 def test_pipeline_surfaces_engine_start_event():
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
     detector = _DummyDetector([_hand("fist", 0.9)])
@@ -201,6 +246,22 @@ def test_run_exits_on_exhausted_source_and_closes_everything():
     assert processed == 2
     assert source.closed
     assert detector.closed
+
+
+def test_run_passes_swap_flag_to_pipeline(monkeypatch):
+    import gestureinterface.demo as demo_module
+
+    captured: dict[str, object] = {}
+
+    class _SpyPipeline:
+        def __init__(self, detector: object, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(demo_module, "GesturePipeline", _SpyPipeline)
+
+    run(_DummySource([]), _DummyDetector(), display=False, swap_handedness=False)
+
+    assert captured["swap_handedness"] is False
 
 
 def test_run_respects_max_frames():
@@ -335,6 +396,42 @@ def test_main_warns_when_camera_uses_ffmpeg_backend(monkeypatch, capsys):
     error = capsys.readouterr().err
     assert "FFMPEG" in error
     assert "latency" in error
+
+
+def test_main_passes_swap_handedness_default_true(monkeypatch):
+    import gestureinterface.demo as demo_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_module, "run", fake_run)
+
+    demo_module.main(["--no-display"])
+
+    assert captured["swap_handedness"] is True
+
+
+def test_main_passes_swap_handedness_false_when_disabled(monkeypatch):
+    import gestureinterface.demo as demo_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_module, "run", fake_run)
+
+    demo_module.main(["--no-display", "--no-swap-handedness"])
+
+    assert captured["swap_handedness"] is False
 
 
 def test_main_closes_detector_when_camera_fails_to_open(monkeypatch, capsys):

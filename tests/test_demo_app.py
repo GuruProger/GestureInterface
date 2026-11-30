@@ -142,6 +142,22 @@ def test_run_processes_frames_and_closes_resources(capsys):
     assert "FPS" in capsys.readouterr().out
 
 
+def test_run_passes_swap_flag_to_pipeline(monkeypatch):
+    import gestureinterface.demo_app as demo_app_module
+
+    captured: dict[str, object] = {}
+
+    class _SpyPipeline:
+        def __init__(self, detector: object, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(demo_app_module, "GesturePipeline", _SpyPipeline)
+
+    run(_DummySource([]), _DummyDetector(), display=False, swap_handedness=False)
+
+    assert captured["swap_handedness"] is False
+
+
 def test_run_grab_then_release_leaves_deck_released(monkeypatch, capsys):
     hands = [_hand("fist", 0.9)] * 5 + [_hand("palm", 0.9)] * 5
     frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
@@ -186,6 +202,42 @@ def test_main_reports_camera_and_runs_headless(monkeypatch, capsys):
     assert "camera: index=0 backend=V4L2 640x480@30" in output
     assert "slides; swipe left/right to navigate" in output
     assert "Processed 0 frames" in output
+
+
+def test_main_passes_swap_handedness_default_true(monkeypatch):
+    import gestureinterface.demo_app as demo_app_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_app_module, "run", fake_run)
+
+    demo_app_module.main(["--no-display"])
+
+    assert captured["swap_handedness"] is True
+
+
+def test_main_passes_swap_handedness_false_when_disabled(monkeypatch):
+    import gestureinterface.demo_app as demo_app_module
+
+    captured: dict[str, object] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+    monkeypatch.setattr(demo_app_module, "run", fake_run)
+
+    demo_app_module.main(["--no-display", "--no-swap-handedness"])
+
+    assert captured["swap_handedness"] is False
 
 
 def test_main_closes_detector_when_camera_fails(monkeypatch, capsys):

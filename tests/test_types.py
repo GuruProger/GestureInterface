@@ -5,6 +5,7 @@ from gestureinterface.types import (
     Landmark,
     hands_from_mediapipe,
     normalize_gesture,
+    swap_handedness,
 )
 
 
@@ -114,6 +115,17 @@ def test_hands_from_mediapipe_missing_gestures_default_to_unknown():
 
 def test_hands_from_mediapipe_empty_detection():
     assert hands_from_mediapipe(_FakeResult([], []), timestamp_ms=0) == []
+
+
+def test_swap_handedness_flips_left_and_right():
+    assert swap_handedness("Left") == "Right"
+    assert swap_handedness("Right") == "Left"
+
+
+def test_swap_handedness_leaves_other_labels_unchanged():
+    assert swap_handedness("Unknown") == "Unknown"
+    assert swap_handedness("") == ""
+    assert swap_handedness("Ambidextrous") == "Ambidextrous"
 
 
 def test_hand_result_fields_and_defaults():

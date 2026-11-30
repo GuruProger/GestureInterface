@@ -26,6 +26,14 @@ def normalize_gesture(name: str | None) -> str:
     return STATIC_GESTURE_NAMES.get(name, UNKNOWN_GESTURE)
 
 
+_HANDEDNESS_SWAP: dict[str, str] = {"Left": "Right", "Right": "Left"}
+
+
+def swap_handedness(label: str) -> str:
+    """Flip a MediaPipe handedness label to compensate for the selfie mirror."""
+    return _HANDEDNESS_SWAP.get(label, label)
+
+
 @dataclass(frozen=True, slots=True)
 class Landmark:
     """A single normalized hand landmark (MediaPipe convention: x, y in [0, 1])."""
