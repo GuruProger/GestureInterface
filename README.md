@@ -143,6 +143,42 @@ in the frame). `swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the ha
 re-entering. Unchanged windows are not repeated, so one physical action produces one line per
 new frame of motion rather than a stale line every frame.
 
+## Demo app
+
+`gestureinterface/demo_app.py` is a Stage-4 presentation demo. It opens one window with the
+annotated camera feed on the left and a generated slide deck on the right; gestures control the
+deck. The diagnostic demo above is unchanged.
+
+```bash
+uv run python -m gestureinterface.demo_app   # press q or ESC to quit
+```
+
+Gesture mapping:
+
+| Gesture | Effect |
+| --- | --- |
+| `swipe_left` (instant) | next slide |
+| `swipe_right` (instant) | previous slide |
+| `fist` (start) | grab: lock navigation, orange border and slight zoom |
+| `palm` (start) | release the grab |
+| `fist` (end) | release the grab |
+
+Slides wrap around in both directions: next from the last slide returns to the first and
+previous from the first goes to the last. `swipe_up`, `swipe_down` and every other event are
+ignored. While grabbed, swipes do nothing and only `palm` (start) or `fist` (end) release the
+deck; the `GRABBED` badge and orange border show the locked state.
+
+Headless smoke test (no window):
+
+```bash
+uv run python -m gestureinterface.demo_app --no-display --max-frames 120
+```
+
+It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display` and `--window-name`.
+Events are printed in the same `event: <label> (<phase>, <confidence>) t=<ms>` form as the
+diagnostic demo, followed by `demo: slide <n>/<count> grabbed=<true|false>` whenever the deck
+state changes.
+
 ## Camera
 
 `CameraSource` opens the device through the V4L2 backend, forces MJPG and requests the
@@ -217,6 +253,8 @@ uv run ruff format --check .
 - `gestureinterface/pipeline.py` — mirroring, detection, event generation and overlay wiring
 - `gestureinterface/overlay.py` — landmark skeleton and gesture/event text drawing
 - `gestureinterface/demo.py` — FPS meter, frame loop, headless event printing and CLI
+- `gestureinterface/slides.py` — generated slide deck and its gesture-driven state machine
+- `gestureinterface/demo_app.py` — camera + slide deck demo and its CLI
 - `gestureinterface/metrics.py` — event matching, accuracy, Wilson CI and latency percentiles
 - `scripts/evaluate_events.py` — JSONL ground truth vs predictions → Markdown report
 - `scripts/benchmark_pipeline.py` — capture/process/total latency benchmark

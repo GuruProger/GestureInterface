@@ -1,0 +1,207 @@
+import numpy as np
+import pytest
+
+from gestureinterface.demo_app import WINDOW_NAME, compose_view, run
+from gestureinterface.slides import SlideDeck
+from gestureinterface.types import HandResult, Landmark
+
+
+class _DummyDetector:
+    def __init__(self, hands: list[HandResult] | None = None) -> None:
+        self.hands = hands or []
+        self.closed = False
+        self.calls = 0
+
+    def detect(self, image: np.ndarray) -> list[HandResult]:
+        self.calls += 1
+        return self.hands
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _SequenceDetector(_DummyDetector):
+    """Return the next hand from the sequence on each ``detect`` call."""
+
+    def __init__(self, hands: list[HandResult]) -> None:
+        super().__init__()
+        self._hands = list(hands)
+
+    def detect(self, image: np.ndarray) -> list[HandResult]:
+        super().detect(image)
+        return [self._hands.pop(0)] if self._hands else []
+
+
+class _DummySource:
+    def __init__(self, frames: list[np.ndarray]) -> None:
+        self._frames = list(frames)
+        self.closed = False
+
+    def read(self) -> np.ndarray | None:
+        return self._frames.pop(0) if self._frames else None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeCameraSource:
+    backend_name = "V4L2"
+    width = 640
+    height = 480
+    fps = 30
+
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        self.closed = False
+
+    def read(self) -> np.ndarray | None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _hand(gesture: str = "unknown", score: float = 0.0) -> HandResult:
+    return HandResult(
+        landmarks=[Landmark(0.5, 0.5, 0.0)] * 21,
+        handedness="Right",
+        timestamp_ms=0,
+        gesture=gesture,
+        gesture_score=score,
+    )
+
+
+def _hand_at(x: float, y: float = 0.5) -> HandResult:
+    landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
+    landmarks[9] = Landmark(x, y, 0.0)
+    return HandResult(landmarks, "Right", 0, "unknown", 0.0)
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch, count: int, step_ms: int = 33) -> None:
+    """Drive ``demo_app.time`` at a deterministic frame cadence."""
+    ticks = iter(range(0, step_ms * count, step_ms))
+    monkeypatch.setattr(
+        "gestureinterface.demo_app.time.perf_counter_ns",
+        lambda: next(ticks) * 1_000_000,
+    )
+
+
+def test_window_name_constant():
+    assert WINDOW_NAME == "GestureInterface Demo"
+
+
+def test_compose_view_stacks_small_frames():
+    left = np.zeros((4, 4, 3), dtype=np.uint8)
+    right = np.ones((4, 4, 3), dtype=np.uint8)
+
+    view = compose_view(left, right)
+
+    assert view.shape == (4, 8, 3)
+    assert np.array_equal(view[:, :4], left)
+    assert np.array_equal(view[:, 4:], right)
+
+
+def test_compose_view_stacks_full_frames():
+    left = np.zeros((480, 640, 3), dtype=np.uint8)
+    right = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    view = compose_view(left, right)
+
+    assert view.shape == (480, 1280, 3)
+
+
+def test_compose_view_rejects_mismatched_heights():
+    left = np.zeros((4, 4, 3), dtype=np.uint8)
+    right = np.zeros((5, 4, 3), dtype=np.uint8)
+
+    with pytest.raises(ValueError):
+        compose_view(left, right)
+
+
+def test_compose_view_rejects_non_three_channel_frames():
+    grey = np.zeros((4, 4), dtype=np.uint8)
+    single = np.zeros((4, 4, 1), dtype=np.uint8)
+    bgr = np.zeros((4, 4, 3), dtype=np.uint8)
+
+    for bad in (grey, single):
+        with pytest.raises(ValueError):
+            compose_view(bad, bgr)
+        with pytest.raises(ValueError):
+            compose_view(bgr, bad)
+
+
+def test_run_processes_frames_and_closes_resources(capsys):
+    source = _DummySource([np.zeros((4, 4, 3), dtype=np.uint8)] * 2)
+    detector = _DummyDetector()
+
+    processed = run(source, detector, display=False)
+
+    assert processed == 2
+    assert source.closed
+    assert detector.closed
+    assert "FPS" in capsys.readouterr().out
+
+
+def test_run_grab_then_release_leaves_deck_released(monkeypatch, capsys):
+    hands = [_hand("fist", 0.9)] * 5 + [_hand("palm", 0.9)] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    processed = run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert processed == len(hands)
+    assert deck.grabbed is False
+    output = capsys.readouterr().out
+    assert "event: fist (start" in output
+    assert "demo: slide" in output
+
+
+def test_run_swipe_right_wraps_to_previous_slide(monkeypatch, capsys):
+    # The settled-start pattern from tests/test_demo.py: a deliberate swipe begins
+    # after the palm has held still, and the hand stays put during the post-roll.
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7] + [0.7] * 15
+    hands = [_hand_at(x) for x in positions]
+    frames = [np.zeros((480, 640, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands), step_ms=20)
+
+    processed = run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert processed == len(hands)
+    # swipe_right is "previous", so from the first slide it wraps to the last one.
+    assert deck.index == deck.count - 1
+    assert "event: swipe_right" in capsys.readouterr().out
+
+
+def test_main_reports_camera_and_runs_headless(monkeypatch, capsys):
+    import gestureinterface.demo_app as demo_app_module
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", lambda **_kw: _DummyDetector())
+
+    demo_app_module.main(["--no-display"])
+
+    output = capsys.readouterr().out
+    assert "camera: index=0 backend=V4L2 640x480@30" in output
+    assert "slides; swipe left/right to navigate" in output
+    assert "Processed 0 frames" in output
+
+
+def test_main_closes_detector_when_camera_fails(monkeypatch, capsys):
+    import gestureinterface.demo_app as demo_app_module
+
+    detector = _DummyDetector()
+
+    def failing_camera(**_kwargs: object) -> _FakeCameraSource:
+        raise RuntimeError("Failed to open camera 1 (is it connected?)")
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", failing_camera)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", lambda **_kw: detector)
+
+    with pytest.raises(SystemExit) as exit_info:
+        demo_app_module.main(["--camera-index", "1"])
+
+    assert exit_info.value.code == 1
+    assert detector.closed
+    assert "camera 1" in capsys.readouterr().err
