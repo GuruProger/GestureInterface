@@ -2,41 +2,33 @@
 
 from __future__ import annotations
 
-import json
-import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 
+from gestureinterface.contracts import SessionContext, encode_event, new_session_id
 from gestureinterface.events import GestureEvent
 
-
-def new_session_id() -> str:
-    """Return a UTC-timestamped session id with a short random suffix."""
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return f"{stamp}-{uuid.uuid4().hex[:8]}"
+__all__ = ["EventRecorder", "new_session_id"]
 
 
 class EventRecorder:
-    """Write gesture events as one compact JSON object per line."""
+    """Write versioned gesture events as one compact JSON object per line."""
 
     def __init__(self, path: Path, session_id: str | None = None) -> None:
         self.path = path
-        self.session_id = session_id or new_session_id()
+        self._context = SessionContext(session_id)
+        self.session_id = self._context.session_id
         path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = path.open("w", encoding="utf-8", buffering=1)
 
     def write(self, event: GestureEvent) -> None:
-        row = {
-            "session_id": self.session_id,
-            "label": event.label,
-            "phase": event.phase,
-            "confidence": float(event.confidence),
-            "timestamp_ms": int(event.timestamp_ms),
-        }
-        self._handle.write(json.dumps(row, separators=(",", ":")) + "\n")
+        """Wrap ``event`` in the v1 contract and append one JSONL line."""
+        wire = self._context.wrap(event)
+        self._handle.write(encode_event(wire) + "\n")
 
     def close(self) -> None:
-        self._handle.close()
+        """Close the output file; safe to call more than once."""
+        if not self._handle.closed:
+            self._handle.close()
 
     def __enter__(self) -> EventRecorder:
         return self

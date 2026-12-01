@@ -27,6 +27,21 @@ def test_writes_one_json_object_per_event(tmp_path):
     assert row["timestamp_ms"] == 1234
 
 
+def test_writes_versioned_contract_metadata(tmp_path):
+    path = tmp_path / "events.jsonl"
+
+    with EventRecorder(path, session_id="session-1") as recorder:
+        recorder.write(GestureEvent("fist", 0.9, 10, "start"))
+        recorder.write(GestureEvent("fist", 0.9, 20, "end"))
+
+    rows = _read_rows(path)
+    assert [row["sequence"] for row in rows] == [1, 2]
+    assert all(row["schema_version"] == "1.0" for row in rows)
+    assert all(row["event_id"] for row in rows)
+    assert rows[0]["event_id"] != rows[1]["event_id"]
+    assert rows[0]["recorded_at"].endswith("Z")
+
+
 def test_custom_session_id_is_used_for_every_row(tmp_path):
     path = tmp_path / "events.jsonl"
 

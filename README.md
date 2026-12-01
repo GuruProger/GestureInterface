@@ -95,6 +95,66 @@ Events are frozen dataclasses `{label, confidence, timestamp_ms, phase}` with th
 Repeated identical labels emit nothing, and no hand present for any length of time produces
 no `end` unless a `start` happened first.
 
+## Event contract
+
+Recorded events use the flat, versioned v1 contract documented in
+`docs/contracts/gesture-event-v1.md` and validated by
+`docs/contracts/gesture-event-v1.schema.json`. Every new JSONL row contains:
+
+```json
+{
+  "schema_version": "1.0",
+  "event_id": "6f1c2a9e-7d4b-4f0e-9a51-2c8b7d1e3f40",
+  "session_id": "20261201T014700Z-1a2b3c4d",
+  "sequence": 1,
+  "timestamp_ms": 123456,
+  "label": "fist",
+  "phase": "start",
+  "confidence": 0.87,
+  "recorded_at": "2026-12-01T01:47:00.000Z"
+}
+```
+
+`sequence` starts at 1 and increases once per event; `event_id` is a UUID;
+`timestamp_ms` is a monotonic session clock, not epoch time. Optional fields are
+`recorded_at` (UTC wall-clock time), `handedness` and `source`. The five legacy
+keys remain top-level, so `scripts/evaluate_events.py` can score new files
+without changes. Files written before `schema_version` existed are read as
+legacy `0.x` and do not have ids or sequences. Version 1 is additive-only:
+consumers must ignore unknown fields, and fields are never renamed or removed.
+
+## SDK
+
+`gestureinterface/sdk.py` provides an in-process API for embedding the
+pipeline and forwarding events to one or more sinks:
+
+```python
+from gestureinterface.sdk import CallbackSink, GestureSession, JsonlSink
+
+session = GestureSession(
+    camera_index=0,
+    sinks=[
+        JsonlSink("events.jsonl"),
+        CallbackSink(lambda event: print(event.label, event.phase)),
+    ],
+)
+processed = session.run(max_frames=300)
+```
+
+For an existing frame loop, use `process` instead of `run`:
+
+```python
+session = GestureSession(detector=my_detector, sinks=[JsonlSink("events.jsonl")])
+for frame, timestamp_ms in frames:
+    raw_events = session.process(frame, timestamp_ms)
+```
+
+`process` returns the pipeline's `GestureEvent` objects and emits the same
+events as `WireEvent` objects to every sink. `JsonlSink`, `CallbackSink` and
+`MultiSink` are included; `JsonlSink` appends to the target file, so use a new
+path for a fresh capture. `close()` (or the context manager) flushes files and
+closes owned resources.
+
 ## Requirements
 
 - Python >= 3.14, [uv](https://docs.astral.sh/uv/)
@@ -119,10 +179,12 @@ swipe tuning flags `--swipe-min-distance` and `--swipe-debug`, `--swap-handednes
 `--no-swap-handedness` (enabled by default; see the selfie-view note above), and
 `--events-out` / `--session-id` to record events.
 
-Passing `--events-out events.jsonl` writes one compact JSON object per event with the keys
-`session_id`, `label`, `phase`, `confidence` and `timestamp_ms`; the generated id (or the
+Passing `--events-out events.jsonl` writes one compact v1 JSON object per event with the
+required keys `schema_version`, `event_id`, `session_id`, `sequence`, `timestamp_ms`,
+`label`, `phase` and `confidence`, plus `recorded_at`. The generated id (or the
 `--session-id` value) is repeated on every row. The file can be scored directly with
-`uv run python scripts/evaluate_events.py --events events.jsonl ...`.
+`uv run python scripts/evaluate_events.py --events events.jsonl ...`; the evaluator
+requires only `session_id`, `label` and `timestamp_ms` and ignores the new fields.
 Every event is printed to stdout as `event: <label> (<phase>, <confidence>) t=<ms>` whether
 or not the window is shown; a headless run also ends with the frame/FPS summary. With
 `--swipe-debug` each new swipe window prints one line:
@@ -232,9 +294,11 @@ uv run python scripts/evaluate_events.py --labels labels.jsonl --events events.j
 uv run python scripts/benchmark_pipeline.py --max-frames 300 --camera-index 0
 ```
 
-`evaluate_events.py` reads JSONL rows of `{session_id, label, timestamp_ms, phase}`, matches
-predictions to ground truth one-to-one by label and session within ±500 ms (predicted `end`
-events are ignored), and writes overall accuracy with a 95% Wilson interval, per-class
+`evaluate_events.py` reads JSONL rows of `{session_id, label, timestamp_ms, phase}` and
+ignores the extra v1 fields (`schema_version`, `event_id`, `sequence`, `confidence`,
+`recorded_at`). It matches predictions to ground truth one-to-one by label and session within
+±500 ms (predicted `end` events are ignored), and writes overall accuracy with a 95% Wilson
+interval, per-class
 support/precision/recall and false-positive/false-negative counts to `report.md`.
 `benchmark_pipeline.py` times capture, `GesturePipeline.process` and total frame time with
 `perf_counter_ns` and prints p50/p95/p99 plus FPS.
@@ -263,7 +327,9 @@ uv run ruff format --check .
 - `gestureinterface/frame_source.py` — `CameraSource`, `StaticImageSource`
 - `gestureinterface/detector.py` — `MPGestureDetector` (MediaPipe Tasks, VIDEO mode)
 - `gestureinterface/events.py` — `GestureEvent` dataclass
+- `gestureinterface/contracts.py` — versioned `WireEvent`, encoding, decoding and session ids
 - `gestureinterface/recording.py` — JSONL event recorder with a session id
+- `gestureinterface/sdk.py` — `GestureSession` and JSONL/callback/multi sinks
 - `gestureinterface/gesture_engine.py` — static-label confirmation, hysteresis and `start`/`end`
 - `gestureinterface/swipe.py` — rule-based swipe events
 - `gestureinterface/pipeline.py` — mirroring, detection, event generation and overlay wiring
@@ -274,3 +340,4 @@ uv run ruff format --check .
 - `gestureinterface/metrics.py` — event matching, accuracy, Wilson CI and latency percentiles
 - `scripts/evaluate_events.py` — JSONL ground truth vs predictions → Markdown report
 - `scripts/benchmark_pipeline.py` — capture/process/total latency benchmark
+- `docs/contracts/` — gesture event contract v1 and its JSON Schema

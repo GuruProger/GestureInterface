@@ -1,0 +1,2 @@
+{"schema_version":"1.0","event_id":"6f1c2a9e-7d4b-4f0e-9a51-2c8b7d1e3f40","session_id":"20261201T014700Z-1a2b3c4d","sequence":1,"timestamp_ms":123456,"label":"fist","phase":"start","confidence":0.87,"recorded_at":"2026-12-01T01:47:00.000Z","handedness":"right","source":{"name":"gestureinterface","version":"0.1.0"}}
+{"schema_version":"1.0","event_id":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d","session_id":"20261201T014700Z-1a2b3c4d","sequence":2,"timestamp_ms":123900,"label":"swipe_left","phase":"instant","confidence":0.72,"recorded_at":"2026-12-01T01:47:00.444Z"}
