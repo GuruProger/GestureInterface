@@ -1,6 +1,6 @@
 # GestureInterface
 
-Stage 2: a live webcam pipeline that turns one hand into stable **gesture events**.
+Stage 2: a live webcam pipeline that turns up to two hands into stable **gesture events**.
 MediaPipe Gesture Recognizer returns landmarks and a canned gesture in a single inference;
 `GestureEngine` smooths static labels with confirmation/release hysteresis and `SwipeDetector`
 adds rule-based swipe events. `GesturePipeline` composes detection, event generation and
@@ -82,9 +82,22 @@ keep the detector from inventing swipes out of ordinary behaviour:
 Losing the hand, a timestamp regression or a fired swipe's cooldown also clears the buffer.
 A discarded candidate does not arm the cooldown, so the next real swipe is not blocked.
 
+## Two hands
+
+`GesturePipeline` supports up to two hands at once. Each hand gets its own
+`GestureEngine` and `SwipeDetector`, keyed by its lowercase handedness (`left`,
+`right` or `unknown`), so gestures on one hand never advance or release state on
+the other. If two detections report the same handedness in one frame, the second
+and later get an internal `#2`, `#3`, ... suffix; emitted events always carry the
+base `left`/`right`/`unknown` label. Every hand emits into the same event stream,
+and each pipeline event carries its lowercase hand label (`left`, `right`, or
+`unknown`).
+
 ## Events
 
-Events are frozen dataclasses `{label, confidence, timestamp_ms, phase}` with three phases:
+Events are frozen dataclasses `{label, confidence, timestamp_ms, phase, handedness}`
+with three phases; `handedness` is optional, and the pipeline sets it to `left`,
+`right` or `unknown`:
 
 - `start` — a static label became stable (after the confirmation run).
 - `end` — the active static label was released (after the missing-frame run) or replaced by
@@ -111,7 +124,8 @@ Recorded events use the flat, versioned v1 contract documented in
   "label": "fist",
   "phase": "start",
   "confidence": 0.87,
-  "recorded_at": "2026-12-01T01:47:00.000Z"
+  "recorded_at": "2026-12-01T01:47:00.000Z",
+  "handedness": "right"
 }
 ```
 
@@ -133,6 +147,7 @@ from gestureinterface.sdk import CallbackSink, GestureSession, JsonlSink
 
 session = GestureSession(
     camera_index=0,
+    num_hands=2,
     sinks=[
         JsonlSink("events.jsonl"),
         CallbackSink(lambda event: print(event.label, event.phase)),
@@ -174,10 +189,10 @@ Headless smoke test (no window):
 uv run python -m gestureinterface --no-display --max-frames 120
 ```
 
-The CLI accepts `--camera-index`, `--model`, `--max-frames` and `--no-display`, plus the
-swipe tuning flags `--swipe-min-distance` and `--swipe-debug`, `--swap-handedness` /
-`--no-swap-handedness` (enabled by default; see the selfie-view note above), and
-`--events-out` / `--session-id` to record events.
+The CLI accepts `--camera-index`, `--model`, `--max-frames`, `--max-hands` (default 2) and
+`--no-display`, plus the swipe tuning flags `--swipe-min-distance` and `--swipe-debug`,
+`--swap-handedness` / `--no-swap-handedness` (enabled by default; see the selfie-view note
+above), and `--events-out` / `--session-id` to record events.
 
 Passing `--events-out events.jsonl` writes one compact v1 JSON object per event with the
 required keys `schema_version`, `event_id`, `session_id`, `sequence`, `timestamp_ms`,
@@ -185,14 +200,15 @@ required keys `schema_version`, `event_id`, `session_id`, `sequence`, `timestamp
 `--session-id` value) is repeated on every row. The file can be scored directly with
 `uv run python scripts/evaluate_events.py --events events.jsonl ...`; the evaluator
 requires only `session_id`, `label` and `timestamp_ms` and ignores the new fields.
-Every event is printed to stdout as `event: <label> (<phase>, <confidence>) t=<ms>` whether
-or not the window is shown; a headless run also ends with the frame/FPS summary. With
-`--swipe-debug` each new swipe window prints one line:
+Every event is printed to stdout as `event: <label> (<phase>, <conf>) hand=<hand> t=<ms>`
+(the `hand=<hand>` part is omitted only when an event carries no handedness; pipeline events
+always carry it) whether or not the window is shown; a headless run also ends with the
+frame/FPS summary. With `--swipe-debug` each new swipe window prints one line:
 
 ```
 swipe-debug: dir=swipe_right dx=+0.190 dy=-0.020 dist=0.190 path=0.220 straight=0.861
   speed=0.52 tail=1.27 span=368 samples=12 start=(0.31,0.52) end=(0.50,0.51) rejected=fired
-  t=184250 pose=palm
+  t=184250 pose=palm hand=right
 ```
 
 `dir` is the direction that fired (`none` for a rejected window), `speed`/`tail` are the net
@@ -207,9 +223,9 @@ Rejection reasons also include `rejected=entry` when the window started at the b
 moves away from. For a candidate window, `rejected=postroll` while the hand is being
 watched for `confirm_ms`, `rejected=exit` when it vanished and the candidate was discarded, and
 `rejected=cooldown` for the 600 ms after a real fire (which also shows whether the palm stays
-in the frame). `swipe-debug: hand-lost t=<ms>` / `hand-found t=<ms>` mark the hand leaving and
-re-entering. Unchanged windows are not repeated, so one physical action produces one line per
-new frame of motion rather than a stale line every frame.
+in the frame). `swipe-debug: hand-lost t=<ms> hand=<hand>` / `hand-found t=<ms> hand=<hand>`
+mark a hand leaving and re-entering. Unchanged windows are not repeated, so one physical
+action produces one line per new frame of motion rather than a stale line every frame.
 
 ## Demo app
 
@@ -249,12 +265,14 @@ Headless smoke test (no window):
 uv run python -m gestureinterface.demo_app --no-display --max-frames 120
 ```
 
-It accepts `--camera-index`, `--model`, `--max-frames`, `--no-display`, `--window-name`,
-`--swap-handedness` / `--no-swap-handedness` (enabled by default), and the same
-`--events-out` / `--session-id` JSONL recording flags as the diagnostic demo.
-Events are printed in the same `event: <label> (<phase>, <confidence>) t=<ms>` form as the
-diagnostic demo, followed by `demo: slide <n>/<count> zoom=<off|magnify|locked>` whenever the
-deck state changes.
+It accepts `--camera-index`, `--model`, `--max-frames`, `--max-hands` (default 2),
+`--no-display`, `--window-name`, `--swap-handedness` / `--no-swap-handedness` (enabled by
+default), `--control-hand` (`left`, `right` or `both`; default `right`), and the same
+`--events-out` / `--session-id` JSONL recording flags as the diagnostic demo. Every hand's
+events are printed and recorded, but only the control hand drives the deck; the magnifier
+follows the control hand's palm. Events are printed in the same
+`event: <label> (<phase>, <conf>) hand=<hand> t=<ms>` form as the diagnostic demo, followed by
+`demo: slide <n>/<count> zoom=<off|magnify|locked>` whenever the deck state changes.
 
 ## Camera
 

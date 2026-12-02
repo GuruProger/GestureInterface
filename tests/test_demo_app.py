@@ -63,10 +63,10 @@ class _FakeCameraSource:
         self.closed = True
 
 
-def _hand(gesture: str = "unknown", score: float = 0.0) -> HandResult:
+def _hand(gesture: str = "unknown", score: float = 0.0, handedness: str = "Left") -> HandResult:
     return HandResult(
         landmarks=[Landmark(0.5, 0.5, 0.0)] * 21,
-        handedness="Right",
+        handedness=handedness,
         timestamp_ms=0,
         gesture=gesture,
         gesture_score=score,
@@ -78,10 +78,11 @@ def _hand_at(
     y: float = 0.5,
     gesture: str = "unknown",
     score: float = 0.0,
+    handedness: str = "Left",
 ) -> HandResult:
     landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
     landmarks[9] = Landmark(x, y, 0.0)
-    return HandResult(landmarks, "Right", 0, gesture, score)
+    return HandResult(landmarks, handedness, 0, gesture, score)
 
 
 def _fake_clock(monkeypatch: pytest.MonkeyPatch, count: int, step_ms: int = 33) -> None:
@@ -370,3 +371,87 @@ def test_main_closes_detector_when_camera_fails(monkeypatch, capsys):
     assert exit_info.value.code == 1
     assert detector.closed
     assert "camera 1" in capsys.readouterr().err
+
+
+def test_default_control_hand_ignores_the_left_hand(monkeypatch):
+    # MediaPipe "Right" is swapped to "left" by the pipeline, so the default
+    # right-hand control ignores it.
+    hands = [_hand("fist", 0.9, handedness="Right")] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "off"
+
+
+def test_default_control_hand_magnifies_with_the_right_hand(monkeypatch):
+    hands = [_hand("fist", 0.9, handedness="Left")] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(_DummySource(frames), _SequenceDetector(hands), display=False, deck=deck)
+
+    assert deck.mode == "magnify"
+
+
+def test_control_hand_left_drives_the_deck(monkeypatch):
+    hands = [_hand("fist", 0.9, handedness="Right")] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(
+        _DummySource(frames),
+        _SequenceDetector(hands),
+        display=False,
+        deck=deck,
+        control_hand="left",
+    )
+
+    assert deck.mode == "magnify"
+
+
+def test_control_hand_both_applies_every_hand(monkeypatch):
+    hands = [_hand("fist", 0.9, handedness="Right")] * 5
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * len(hands)
+    deck = SlideDeck()
+    _fake_clock(monkeypatch, len(hands))
+
+    run(
+        _DummySource(frames),
+        _SequenceDetector(hands),
+        display=False,
+        deck=deck,
+        control_hand="both",
+    )
+
+    assert deck.mode == "magnify"
+
+
+def test_main_passes_control_hand_and_max_hands(monkeypatch):
+    import gestureinterface.demo_app as demo_app_module
+
+    captured_run: dict[str, object] = {}
+    captured_detector: list[dict[str, object]] = []
+
+    def fake_run(*_args: object, **kwargs: object) -> int:
+        captured_run.update(kwargs)
+        return 0
+
+    def fake_detector(**kwargs: object) -> _DummyDetector:
+        captured_detector.append(kwargs)
+        return _DummyDetector()
+
+    monkeypatch.setattr(demo_app_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_app_module, "MPGestureDetector", fake_detector)
+    monkeypatch.setattr(demo_app_module, "run", fake_run)
+
+    demo_app_module.main(["--no-display"])
+    demo_app_module.main(["--no-display", "--control-hand", "left", "--max-hands", "1"])
+
+    assert captured_run["control_hand"] == "left"
+    assert captured_detector[0]["num_hands"] == 2
+    assert captured_detector[1]["num_hands"] == 1

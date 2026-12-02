@@ -37,7 +37,7 @@ class MPGestureDetector:
     def __init__(
         self,
         model_path: Path = DEFAULT_GESTURE_MODEL_PATH,
-        num_hands: int = 1,
+        num_hands: int = 2,
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
         score_threshold: float = 0.60,

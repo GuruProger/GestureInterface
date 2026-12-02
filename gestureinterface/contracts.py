@@ -275,6 +275,9 @@ class SessionContext:
         source: Mapping[str, str] | None = None,
     ) -> WireEvent:
         """Convert a pipeline event into a validated v1 wire event."""
+        resolved_handedness = handedness if handedness is not None else event.handedness
+        if resolved_handedness is not None:
+            resolved_handedness = resolved_handedness.lower()
         sequence = self.sequence + 1
         wire = WireEvent(
             schema_version=self.schema_version,
@@ -286,7 +289,7 @@ class SessionContext:
             phase=event.phase,
             confidence=float(event.confidence),
             recorded_at=_utc_now(),
-            handedness=handedness,
+            handedness=resolved_handedness,
             source=source,
         )
         validate_wire_event(wire)

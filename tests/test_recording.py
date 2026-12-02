@@ -105,3 +105,13 @@ def test_new_session_id_is_stable_shape():
     assert value
     assert "-" in value
     assert new_session_id() != value
+
+
+def test_writes_handedness_from_the_event(tmp_path):
+    path = tmp_path / "events.jsonl"
+
+    with EventRecorder(path, session_id="s") as recorder:
+        recorder.write(GestureEvent("fist", 0.9, 10, "start", handedness="left"))
+
+    rows = _read_rows(path)
+    assert rows[0]["handedness"] == "left"

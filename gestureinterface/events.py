@@ -13,3 +13,4 @@ class GestureEvent:
     confidence: float
     timestamp_ms: int
     phase: str
+    handedness: str | None = None

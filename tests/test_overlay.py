@@ -83,3 +83,12 @@ def test_hand_label_includes_gesture_and_score(monkeypatch):
     draw_overlay(image, [hand])
 
     assert "Right: victory (0.87)" in texts
+
+
+def test_overlay_renders_per_hand_gesture_mapping(monkeypatch):
+    texts = _capture_text(monkeypatch)
+    image = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    draw_overlay(image, [], gesture={"left": "palm", "right": "fist"})
+
+    assert "Gesture: left=palm right=fist" in texts

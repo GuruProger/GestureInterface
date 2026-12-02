@@ -39,7 +39,7 @@ Blank lines are ignored by readers.
 | `phase` | string | yes | `start`, `end` or `instant`. |
 | `confidence` | number | yes | Algorithm confidence in `[0, 1]`; not a calibrated probability. |
 | `recorded_at` | string | no | ISO-8601 UTC wall-clock time for correlating a session. |
-| `handedness` | string | no | `left`, `right` or `unknown`. |
+| `handedness` | string | no | Lowercase `left`, `right` or `unknown`; identifies the event stream when the producer assigns it. |
 | `source` | object | no | `{name, version}` of the producing component. |
 
 `label` is one of:
@@ -57,6 +57,13 @@ swipe_left swipe_right swipe_up swipe_down
 
 `unknown` is an internal pipeline state and is never emitted as a contract event.
 
+`handedness` is always lowercase. Producers may omit it; the pipeline sets it to
+`left`, `right` or `unknown`, naming the hand stream the event belongs to. The
+pipeline supports up to two hands at once; each hand keeps independent
+gesture-engine and swipe-detector state and emits its own `start`/`end`/`instant`
+events into the same session. Duplicate per-frame handedness labels are an
+internal fallback and never appear in `handedness`.
+
 ## Invariants
 
 - One session has one `session_id` and a `sequence` that starts at 1 and
@@ -69,6 +76,9 @@ swipe_left swipe_right swipe_up swipe_down
 - A single frame may produce zero, one or several events. All events from one
   frame share the frame timestamp, but each gets a separate `event_id` and the
   next `sequence` value.
+- Multiple hands emit independent events into the same session. `sequence`
+  still increments once per event across all hands, and `handedness` identifies
+  which hand produced each event when known.
 - Predicted `end` events are intentionally ignored by the current evaluator.
   They remain part of the contract because consumers may need gesture duration.
 - Confidence is the algorithm's own score. Do not treat it as a calibrated
@@ -82,6 +92,9 @@ Version 1 is **additive-only**:
 - Existing fields are never renamed, removed or given a different meaning.
 - New required fields require a new major version.
 - Consumers must ignore unknown fields. The reference decoder does.
+
+Two-hand support required no schema change: `handedness` was already an optional
+v1 field, and `schema_version` stays `"1.0"`.
 
 Rows written before the version field existed are read as legacy version
 `0.x`. They have at least:
@@ -108,6 +121,7 @@ from gestureinterface.sdk import CallbackSink, GestureSession, JsonlSink
 session = GestureSession(
     camera_index=0,
     session_id=None,
+    num_hands=2,
     sinks=[
         JsonlSink("events.jsonl"),
         CallbackSink(lambda event: print(event.label, event.phase)),
@@ -115,6 +129,9 @@ session = GestureSession(
 )
 processed = session.run(max_frames=300)
 ```
+
+`num_hands` defaults to 2; an injected detector ignores it because it owns its
+own detection configuration.
 
 For an existing frame loop, call `process` directly:
 

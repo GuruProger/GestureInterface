@@ -63,20 +63,26 @@ class _DummySource:
         self.closed = True
 
 
-def _hand(gesture: str = "unknown", score: float = 0.0) -> HandResult:
+def _hand(gesture: str = "unknown", score: float = 0.0, handedness: str = "Right") -> HandResult:
     return HandResult(
         landmarks=[Landmark(0.5, 0.5, 0.0)] * 21,
-        handedness="Right",
+        handedness=handedness,
         timestamp_ms=0,
         gesture=gesture,
         gesture_score=score,
     )
 
 
-def _hand_at(x: float, y: float = 0.5, gesture: str = "unknown", score: float = 0.0) -> HandResult:
+def _hand_at(
+    x: float,
+    y: float = 0.5,
+    gesture: str = "unknown",
+    score: float = 0.0,
+    handedness: str = "Right",
+) -> HandResult:
     landmarks = [Landmark(0.5, 0.5, 0.0) for _ in range(21)]
     landmarks[9] = Landmark(x, y, 0.0)
-    return HandResult(landmarks, "Right", 0, gesture, score)
+    return HandResult(landmarks, handedness, 0, gesture, score)
 
 
 def _fake_clock(monkeypatch, count: int, step_ms: int = 33) -> None:
@@ -511,3 +517,139 @@ def test_run_swipe_debug_rejects_a_hand_leaving_after_the_motion(monkeypatch, ca
     assert "event: swipe" not in output
     assert "rejected=postroll" in output
     assert "rejected=exit" in output
+
+
+def test_pipeline_tracks_two_hands_independently():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    fist = _hand("fist", 0.9, handedness="Right")  # swapped to left
+    palm = _hand("palm", 0.9, handedness="Left")  # swapped to right
+    detector = _DummyDetector([fist, palm])
+    engines = {"right": GestureEngine(3, 3), "left": GestureEngine(3, 3)}
+    pipeline = GesturePipeline(detector, engines=engines)
+
+    events = []
+    for index in range(3):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 10)
+        events.extend(frame_events)
+
+    assert [(event.label, event.handedness) for event in events] == [
+        ("fist", "left"),
+        ("palm", "right"),
+    ]
+    assert pipeline.engines["left"].active == "fist"
+    assert pipeline.engines["right"].active == "palm"
+
+
+def test_pipeline_releases_only_the_missing_hand():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    fist = _hand("fist", 0.9, handedness="Right")  # swapped to left
+    palm = _hand("palm", 0.9, handedness="Left")  # swapped to right
+    pattern = [[fist, palm]] * 3 + [[fist]] * 3
+    engines = {"left": GestureEngine(3, 3), "right": GestureEngine(3, 3)}
+    pipeline = GesturePipeline(_PatternDetector(pattern), engines=engines)
+
+    events = []
+    for index in range(6):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 10)
+        events.extend(frame_events)
+
+    assert [(event.label, event.phase, event.handedness) for event in events] == [
+        ("fist", "start", "left"),
+        ("palm", "start", "right"),
+        ("palm", "end", "right"),
+    ]
+    assert pipeline.engines["left"].active == "fist"
+    assert pipeline.engines["right"].active == "unknown"
+
+
+def test_pipeline_swipe_is_attributed_to_the_moving_hand():
+    positions = [0.2] * 6 + [0.3, 0.4, 0.5, 0.6, 0.7] + [0.7] * 15
+    pattern = [
+        [
+            _hand_at(x, handedness="Right"),  # swapped to left, moving
+            _hand_at(0.9, handedness="Left"),  # swapped to right, still
+        ]
+        for x in positions
+    ]
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    pipeline = GesturePipeline(_PatternDetector(pattern), swipes=SwipeDetector())
+
+    events = []
+    for index in range(len(pattern)):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 20)
+        events.extend(frame_events)
+
+    swipes = [event for event in events if event.label.startswith("swipe_")]
+    assert [event.label for event in swipes] == ["swipe_right"]
+    assert [event.handedness for event in swipes] == ["left"]
+
+
+def test_pipeline_events_carry_lowercase_handedness():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    detector = _DummyDetector([_hand("fist", 0.9)])  # "Right" -> swapped "Left"
+    pipeline = GesturePipeline(detector, engine=GestureEngine(3, 3))
+
+    events = []
+    for index in range(3):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 10)
+        events.extend(frame_events)
+
+    assert events[0].handedness == "left"
+
+
+def test_run_headless_event_includes_handedness(capsys):
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 5
+    detector = _DummyDetector([_hand("fist", 0.9)])
+
+    run(StaticImageSource(frames), detector, display=False)
+
+    output = capsys.readouterr().out
+    assert "event: fist (start, 0.90) hand=left t=" in output
+
+
+def test_run_swipe_debug_prints_per_hand_keys(capsys):
+    frames = [np.zeros((4, 4, 3), dtype=np.uint8)] * 6
+    detector = _DummyDetector([_hand()])
+
+    run(StaticImageSource(frames), detector, display=False, swipe_debug=True)
+
+    output = capsys.readouterr().out
+    assert "swipe-debug:" in output
+    assert "hand=left" in output
+
+
+def test_main_passes_max_hands(monkeypatch):
+    import gestureinterface.demo as demo_module
+
+    captured: list[dict[str, object]] = []
+
+    def fake_detector(**kwargs: object) -> _DummyDetector:
+        captured.append(kwargs)
+        return _DummyDetector()
+
+    monkeypatch.setattr(demo_module, "CameraSource", _FakeCameraSource)
+    monkeypatch.setattr(demo_module, "MPGestureDetector", fake_detector)
+    monkeypatch.setattr(demo_module, "run", lambda *_a, **_k: 0)
+
+    demo_module.main(["--no-display"])
+    demo_module.main(["--no-display", "--max-hands", "1"])
+
+    assert captured[0]["num_hands"] == 2
+    assert captured[1]["num_hands"] == 1
+
+
+def test_pipeline_clones_custom_engine_tuning_for_the_second_hand():
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    fist = _hand("fist", 0.9, handedness="Right")  # swapped to left
+    palm = _hand("palm", 0.9, handedness="Left")  # swapped to right
+    pipeline = GesturePipeline(_DummyDetector([fist, palm]), engine=GestureEngine(3, 3))
+
+    events = []
+    for index in range(3):
+        _, frame_events = pipeline.process(frame, timestamp_ms=index * 10)
+        events.extend(frame_events)
+
+    assert [(event.label, event.handedness) for event in events] == [
+        ("fist", "left"),
+        ("palm", "right"),
+    ]

@@ -90,6 +90,7 @@ class GestureSession:
         session_id: str | None = None,
         swap_handedness: bool = True,
         swipes: SwipeDetector | None = None,
+        num_hands: int = 2,
     ) -> None:
         self._source = source
         self._detector = detector
@@ -99,6 +100,7 @@ class GestureSession:
         self._context = SessionContext(session_id)
         self._swap_handedness = swap_handedness
         self._swipes = swipes
+        self._num_hands = num_hands
         self._pipeline: GesturePipeline | None = None
         self._closed = False
 
@@ -115,9 +117,11 @@ class GestureSession:
                 from gestureinterface.detector import MPGestureDetector
 
                 if self._model_path is None:
-                    self._detector = MPGestureDetector()
+                    self._detector = MPGestureDetector(num_hands=self._num_hands)
                 else:
-                    self._detector = MPGestureDetector(Path(self._model_path))
+                    self._detector = MPGestureDetector(
+                        Path(self._model_path), num_hands=self._num_hands
+                    )
             from gestureinterface.pipeline import GesturePipeline as Pipeline
 
             self._pipeline = Pipeline(

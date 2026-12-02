@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import cv2
 import numpy as np
 
@@ -40,7 +42,7 @@ def draw_overlay(
     image: np.ndarray,
     hands: list[HandResult],
     fps: float | None = None,
-    gesture: str | None = None,
+    gesture: str | Mapping[str, str] | None = None,
     last_event: str | None = None,
 ) -> np.ndarray:
     """Draw hand skeletons, gesture labels, events and FPS directly on ``image``."""
@@ -67,9 +69,13 @@ def draw_overlay(
             )
 
     if gesture is not None:
+        if isinstance(gesture, Mapping):
+            gesture_text = " ".join(f"{hand}={label}" for hand, label in gesture.items())
+        else:
+            gesture_text = gesture
         cv2.putText(
             image,
-            f"Gesture: {gesture}",
+            f"Gesture: {gesture_text}",
             (10, 60),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.8,

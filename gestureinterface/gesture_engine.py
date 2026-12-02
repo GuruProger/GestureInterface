@@ -29,6 +29,14 @@ class GestureEngine:
         """The currently stable gesture label (``unknown`` when none is active)."""
         return self._active
 
+    def clone(self) -> GestureEngine:
+        """Return a fresh engine with the same tuning and no active state."""
+        return GestureEngine(
+            confirm_frames=self._confirm_frames,
+            release_frames=self._release_frames,
+            min_confidence=self._min_confidence,
+        )
+
     def update(self, hand: HandResult | None, timestamp_ms: int) -> list[GestureEvent]:
         """Feed one frame's hand and return any start/end events it causes."""
         if hand is not None and hand.gesture_score >= self._min_confidence:

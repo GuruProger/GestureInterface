@@ -98,6 +98,25 @@ class SwipeDetector:
         """Whether the last :meth:`update` call carried a palm position."""
         return self._hand_present
 
+    def clone(self) -> SwipeDetector:
+        """Return a fresh detector with the same tuning and empty trajectory."""
+        return SwipeDetector(
+            min_distance=self._min_distance,
+            max_window_ms=self._max_window_ms,
+            min_span_ms=self._min_span_ms,
+            min_samples=self._min_samples,
+            cooldown_ms=self._cooldown_ms,
+            min_straightness=self._min_straightness,
+            max_jump=self._max_jump,
+            max_jump_speed=self._max_jump_speed,
+            warmup_samples=self._warmup_samples,
+            settle_frames=self._settle_frames,
+            settle_epsilon=self._settle_epsilon,
+            confirm_ms=self._confirm_ms,
+            confirm_grace_ms=self._confirm_grace_ms,
+            edge_margin=self._edge_margin,
+        )
+
     def reset(self) -> None:
         """Clear the trajectory buffer, tracking history, cooldown and diagnostics."""
         self._clear_trajectory()

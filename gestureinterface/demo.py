@@ -49,11 +49,11 @@ def process_frame(image: np.ndarray, detector: HandDetector, fps: float | None) 
     return annotated
 
 
-def format_swipe_diagnostics(diagnostics: SwipeDiagnostics) -> str:
+def format_swipe_diagnostics(diagnostics: SwipeDiagnostics, *, hand: str | None = None) -> str:
     """Render one diagnostics snapshot; ``rejected=fired`` carries the emitted label."""
     reason = "fired" if diagnostics.rejected is None else diagnostics.rejected
     direction = diagnostics.label or "none"
-    return (
+    text = (
         f"swipe-debug: dir={direction} "
         f"dx={diagnostics.dx:+.3f} dy={diagnostics.dy:+.3f} "
         f"dist={diagnostics.distance:.3f} "
@@ -66,6 +66,9 @@ def format_swipe_diagnostics(diagnostics: SwipeDiagnostics) -> str:
         f"rejected={reason} t={diagnostics.timestamp_ms} "
         f"pose={diagnostics.pose or 'none'}"
     )
+    if hand is not None:
+        text += f" hand={hand}"
+    return text
 
 
 def run(
@@ -85,8 +88,8 @@ def run(
     frame_rate = FrameRate()
     processed = 0
     pipeline = GesturePipeline(detector, swipes=swipes, swap_handedness=swap_handedness)
-    last_diagnostics: SwipeDiagnostics | None = None
-    last_present: bool | None = None
+    last_diagnostics: dict[str, SwipeDiagnostics | None] = {}
+    last_present: dict[str, bool | None] = {}
     recorder: EventRecorder | None = None
 
     try:
@@ -107,26 +110,28 @@ def run(
             # Always log events to stdout: the on-screen overlay is unreadable while
             # copying behaviour from a live run, and direction is the whole point.
             for event in events:
+                hand = f" hand={event.handedness}" if event.handedness is not None else ""
                 print(
-                    f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
+                    f"event: {event.label} ({event.phase}, {event.confidence:.2f}){hand} "
                     f"t={event.timestamp_ms}"
                 )
                 if recorder is not None:
                     recorder.write(event)
 
             if swipe_debug:
-                present = pipeline.swipes.hand_present
-                if present != last_present and last_present is not None:
-                    state = "found" if present else "lost"
-                    print(f"swipe-debug: hand-{state} t={now_ms}")
-                last_present = present
+                for key, swipe in pipeline.swipes.items():
+                    present = swipe.hand_present
+                    if present != last_present.get(key) and last_present.get(key) is not None:
+                        state = "found" if present else "lost"
+                        print(f"swipe-debug: hand-{state} t={now_ms} hand={key}")
+                    last_present[key] = present
 
-                diagnostics = pipeline.swipes.last_diagnostics
-                if diagnostics is None:
-                    last_diagnostics = None
-                elif diagnostics != last_diagnostics:
-                    print(format_swipe_diagnostics(diagnostics))
-                    last_diagnostics = diagnostics
+                    diagnostics = swipe.last_diagnostics
+                    if diagnostics is None:
+                        last_diagnostics[key] = None
+                    elif diagnostics != last_diagnostics.get(key):
+                        print(format_swipe_diagnostics(diagnostics, hand=key))
+                        last_diagnostics[key] = diagnostics
 
             if display:
                 cv2.imshow(window_name, annotated)
@@ -187,6 +192,12 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--max-hands",
+        type=int,
+        default=2,
+        help="Maximum number of hands to detect (default: 2)",
+    )
+    parser.add_argument(
         "--events-out",
         type=Path,
         default=None,
@@ -202,7 +213,7 @@ def main(argv: list[str] | None = None) -> None:
     detector: MPGestureDetector | None = None
     try:
         # Open the detector first: a missing model must not leave the camera held.
-        detector = MPGestureDetector(model_path=args.model)
+        detector = MPGestureDetector(model_path=args.model, num_hands=args.max_hands)
         source = CameraSource(camera_index=args.camera_index)
     except RuntimeError as error:
         if detector is not None:

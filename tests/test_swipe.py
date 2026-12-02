@@ -593,3 +593,14 @@ def test_discarded_candidate_does_not_start_the_cooldown():
 
     assert [event.label for event in events] == ["swipe_right"]
     assert events[0].timestamp_ms == 460
+
+
+def test_clone_preserves_tuning_without_state():
+    detector = SwipeDetector(min_distance=0.42)
+    detector.update((0.1, 0.5), 0)
+
+    clone = detector.clone()
+
+    assert clone is not detector
+    assert clone._min_distance == 0.42
+    assert clone.hand_present is False

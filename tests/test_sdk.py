@@ -241,7 +241,7 @@ def test_jsonl_sink_output_loads_in_existing_evaluator(tmp_path):
     assert events[0].label == "fist"
 
 
-def test_wire_event_has_no_optional_payload_by_default():
+def test_wire_event_carries_pipeline_handedness():
     sink = _Sink()
     detector = _SequenceDetector([_hand("fist", 0.9)] * 5)
     session = GestureSession(detector=detector, sinks=[sink])
@@ -250,6 +250,30 @@ def test_wire_event_has_no_optional_payload_by_default():
         session.process(_frame(), index * 100)
 
     wire = sink.events[0]
-    assert wire.handedness is None
+    assert wire.handedness == "left"
     assert wire.source is None
     assert wire.recorded_at is not None
+
+
+def test_session_passes_num_hands_to_the_detector(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _FakeDetector:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+
+        def detect(self, image: np.ndarray) -> list[HandResult]:
+            return []
+
+        def close(self) -> None:
+            captured["closed"] = True
+
+    monkeypatch.setattr("gestureinterface.detector.MPGestureDetector", _FakeDetector)
+
+    session = GestureSession(num_hands=2)
+    session.process(_frame(), 0)
+    session.close()
+
+    assert captured["kwargs"]["num_hands"] == 2
+    assert captured["closed"] is True

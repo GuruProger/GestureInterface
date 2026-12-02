@@ -44,6 +44,7 @@ def run(
     swap_handedness: bool = True,
     events_out: Path | None = None,
     session_id: str | None = None,
+    control_hand: str = "right",
 ) -> int:
     """Process frames until the source is exhausted, ``q``/``ESC`` or ``max_frames``."""
     deck = deck if deck is not None else SlideDeck()
@@ -68,20 +69,38 @@ def run(
             annotated, events = pipeline.process(frame, now_ms, fps)
 
             for event in events:
+                hand = f" hand={event.handedness}" if event.handedness is not None else ""
                 print(
-                    f"event: {event.label} ({event.phase}, {event.confidence:.2f}) "
+                    f"event: {event.label} ({event.phase}, {event.confidence:.2f}){hand} "
                     f"t={event.timestamp_ms}"
                 )
                 if recorder is not None:
                     recorder.write(event)
-            changed = deck.handle_events(events)
+
+            control_events = [
+                event
+                for event in events
+                if control_hand == "both" or (event.handedness or "").lower() == control_hand
+            ]
+            changed = deck.handle_events(control_events)
             if deck.tick(now_ms):
                 changed = True
             if changed:
                 print(f"demo: slide {deck.index + 1}/{deck.count} zoom={deck.mode}")
 
             if deck.mode == "magnify" and pipeline.last_hands:
-                hand = pipeline.last_hands[0]
+                hand = None
+                if control_hand != "both":
+                    hand = next(
+                        (
+                            candidate
+                            for candidate in pipeline.last_hands
+                            if (candidate.handedness or "").lower() == control_hand
+                        ),
+                        None,
+                    )
+                if hand is None:
+                    hand = pipeline.last_hands[0]
                 if len(hand.landmarks) > _PALM_LANDMARK:
                     palm = hand.landmarks[_PALM_LANDMARK]
                     deck.update_pointer(palm.x, palm.y)
@@ -141,6 +160,18 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--max-hands",
+        type=int,
+        default=2,
+        help="Maximum number of hands to detect (default: 2)",
+    )
+    parser.add_argument(
+        "--control-hand",
+        choices=("left", "right", "both"),
+        default="right",
+        help="Hand whose events drive the slide deck (default: right)",
+    )
+    parser.add_argument(
         "--events-out",
         type=Path,
         default=None,
@@ -156,7 +187,7 @@ def main(argv: list[str] | None = None) -> None:
     detector: MPGestureDetector | None = None
     try:
         # Open the detector first: a missing model must not leave the camera held.
-        detector = MPGestureDetector(model_path=args.model)
+        detector = MPGestureDetector(model_path=args.model, num_hands=args.max_hands)
         source = CameraSource(camera_index=args.camera_index)
     except RuntimeError as error:
         if detector is not None:
@@ -195,6 +226,7 @@ def main(argv: list[str] | None = None) -> None:
         swap_handedness=args.swap_handedness,
         events_out=args.events_out,
         session_id=args.session_id,
+        control_hand=args.control_hand,
     )
     print(f"Processed {processed} frames")
 

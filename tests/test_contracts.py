@@ -228,6 +228,33 @@ def test_session_context_does_not_advance_sequence_on_invalid_event():
     assert first.sequence == 1
 
 
+def test_session_context_uses_event_handedness():
+    context = SessionContext("session-1")
+
+    wire = context.wrap(GestureEvent("fist", 0.9, 10, "start", handedness="Left"))
+
+    assert wire.handedness == "left"
+
+
+def test_session_context_explicit_handedness_overrides_the_event():
+    context = SessionContext("session-1")
+
+    wire = context.wrap(
+        GestureEvent("fist", 0.9, 10, "start", handedness="right"),
+        handedness="left",
+    )
+
+    assert wire.handedness == "left"
+
+
+def test_session_context_lowercases_handedness_before_validation():
+    context = SessionContext("session-1")
+
+    wire = context.wrap(GestureEvent("fist", 0.9, 10, "start"), handedness="RIGHT")
+
+    assert wire.handedness == "right"
+
+
 def test_encoded_rows_load_in_the_existing_evaluator(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text(encode_event(_wire()) + "\n", encoding="utf-8")
