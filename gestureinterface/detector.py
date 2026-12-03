@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Protocol
 
@@ -48,7 +49,7 @@ class MPGestureDetector:
                 "`uv run python -m gestureinterface.model_download`."
             )
 
-        options = vision.GestureRecognizerOptions(
+        self._options = vision.GestureRecognizerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=num_hands,
@@ -57,15 +58,29 @@ class MPGestureDetector:
             min_tracking_confidence=min_tracking_confidence,
             canned_gesture_classifier_options=ClassifierOptions(score_threshold=score_threshold),
         )
-        self._recognizer = vision.GestureRecognizer.create_from_options(options)
+        self._recognizer = vision.GestureRecognizer.create_from_options(self._options)
         self._last_timestamp_ms = -1
+
+    def _recover_from_packet_ownership_error(self) -> None:
+        """Replace the broken MediaPipe graph; its close may report the same failure."""
+        recognizer = self._recognizer
+        with suppress(RuntimeError):
+            # The graph is already in a failed state, but MediaPipe still releases its handle.
+            recognizer.close()
+        self._recognizer = vision.GestureRecognizer.create_from_options(self._options)
 
     def detect(self, image: np.ndarray) -> list[HandResult]:
         timestamp_ms = _next_timestamp(self._last_timestamp_ms)
         self._last_timestamp_ms = timestamp_ms
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        result = self._recognizer.recognize_for_video(mp_image, timestamp_ms)
+        try:
+            result = self._recognizer.recognize_for_video(mp_image, timestamp_ms)
+        except RuntimeError as error:
+            if "Packet isn't the sole owner of the holder" not in str(error):
+                raise
+            self._recover_from_packet_ownership_error()
+            return []
         return hands_from_mediapipe(result, timestamp_ms)
 
     def close(self) -> None:

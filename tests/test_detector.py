@@ -132,6 +132,51 @@ def test_next_timestamp_is_strictly_monotonic():
     assert _next_timestamp(10**15) > 10**15
 
 
+def test_detect_recreates_recognizer_after_packet_ownership_failure(tmp_path, monkeypatch):
+    model = tmp_path / "gesture_recognizer.task"
+    _write_sparse(model, MIN_MODEL_SIZE_BYTES)
+    created = []
+
+    class _FakeRecognizer:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+            self.closed = False
+            self.timestamps = []
+
+        def recognize_for_video(self, _image, timestamp_ms):
+            self.timestamps.append(timestamp_ms)
+            if self.fail:
+                raise RuntimeError("Packet isn't the sole owner of the holder.")
+            return type("Result", (), {})()
+
+        def close(self):
+            self.closed = True
+            if self.fail:
+                raise RuntimeError("CalculatorGraph::Run() failed during close")
+
+    def create_recognizer(_options):
+        recognizer = _FakeRecognizer(fail=not created)
+        created.append(recognizer)
+        return recognizer
+
+    monkeypatch.setattr(
+        "gestureinterface.detector.vision.GestureRecognizer.create_from_options",
+        create_recognizer,
+    )
+    detector = MPGestureDetector(model_path=model)
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+
+    assert detector.detect(frame) == []
+    assert len(created) == 2
+    assert created[0].closed
+    assert detector.detect(frame) == []
+    assert len(created[1].timestamps) == 1
+    assert created[1].timestamps[0] > created[0].timestamps[0]
+
+    detector.close()
+    assert created[1].closed
+
+
 @pytest.mark.skipif(
     not DEFAULT_GESTURE_MODEL_PATH.is_file()
     or DEFAULT_GESTURE_MODEL_PATH.stat().st_size < MIN_MODEL_SIZE_BYTES,
